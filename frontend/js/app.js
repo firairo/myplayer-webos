@@ -77,17 +77,24 @@ function openBrowser(dirPath) {
 
 function renderEntries(entries) {
   const list = document.getElementById('file-list');
-  list.innerHTML = '';
+  // Убираем старый делегированный listener перед перерисовкой
+  list.replaceWith(list.cloneNode(false));
+  const newList = document.getElementById('file-list');
 
   if (!entries.length) {
-    list.innerHTML = '<div class="file-item">Пусто</div>';
+    newList.innerHTML = '<div class="file-item">Пусто</div>';
     Remote.refresh(screens.browser);
     return;
   }
 
-  entries.forEach((entry) => {
+  const fragment = document.createDocumentFragment();
+  // Индекс для быстрого поиска по data-index без closure на весь entries
+  const entryMap = {};
+
+  entries.forEach((entry, idx) => {
     const el = document.createElement('div');
     el.dataset.focusable = 'true';
+    el.dataset.entryIndex = idx;
     el.tabIndex = -1;
     el.textContent = entry.name;
 
@@ -95,11 +102,24 @@ function renderEntries(entries) {
     const isAudio = !entry.isDir && /\.(mp3|flac|wav|ogg|oga|opus|m4a|wma|aac|ape|alac|aiff?)$/i.test(entry.name);
     el.classList.add('file-item', entry.isDir ? 'is-dir' : (isSub ? 'is-sub' : (isAudio ? 'is-audio' : 'is-video')));
 
-    el.addEventListener('click', () => {
-      if (entry.isDir) {
-        pathStack.push(entry.path);
-        openBrowser(entry.path);
-      } else if (!isSub) {
+    entryMap[idx] = entry;
+    fragment.appendChild(el);
+  });
+
+  newList.appendChild(fragment);
+
+  // Единый делегированный обработчик — не создаёт замыкания на каждый item
+  newList.addEventListener('click', (e) => {
+    const el = e.target.closest('[data-entry-index]');
+    if (!el) return;
+    const entry = entryMap[el.dataset.entryIndex];
+    if (!entry) return;
+    if (entry.isDir) {
+      pathStack.push(entry.path);
+      openBrowser(entry.path);
+    } else {
+      const isSub = /\.(srt|vtt)$/i.test(entry.name);
+      if (!isSub) {
         const subtitlePath = findMatchingSubtitle(entries, entry);
         currentFilePath = entry.path;
         currentAudioIndex = null;
@@ -108,9 +128,7 @@ function renderEntries(entries) {
         fetch(getKillUrl()).catch(() => {});
         Player.playSmart(entry.path, entry.name, subtitlePath);
       }
-    });
-
-    list.appendChild(el);
+    }
   });
 
   Remote.refresh(screens.browser);
@@ -234,44 +252,42 @@ function closeTrackDialog() {
 function replayWithTracks() {
   if (!currentFilePath) return;
 
-  // Снимаем все значения сразу чтобы не потерять при async операциях
   const savedTime = Player.displayedTime();
   const savedPath = currentFilePath;
   const savedAudio = currentAudioIndex;
   const label = Player.currentLabel || savedPath;
 
-  fetch(getKillUrl()).catch(() => {});
+  // Ждём завершения kill + небольшая пауза для очистки процесса
+  fetch(getKillUrl())
+    .catch(() => {})
+    .then(() => new Promise((r) => setTimeout(r, 300)))
+    .then(() => {
+      const streamUrl = getStreamUrl(savedPath) +
+        (savedAudio !== null ? '&aid=' + savedAudio : '') +
+        (savedTime > 2 ? '&start=' + encodeURIComponent(savedTime.toFixed(3)) : '');
 
-  setTimeout(() => {
-    const streamUrl = getStreamUrl(savedPath) +
-      (savedAudio !== null ? '&aid=' + savedAudio : '') +
-      (savedTime > 2 ? '&start=' + encodeURIComponent(savedTime.toFixed(3)) : '');
-
-    // Для всех MKV используем transcode-режим (знаем что не direct)
-    // Probe делаем только чтобы узнать длительность
-    fetch(getProbeUrl(savedPath))
-      .then((r) => r.json())
-      .then((info) => {
-        if (info.direct) {
-          Player.playDirect(streamUrl, label, null, 'direct');
-        } else {
-          // Напрямую ставим src без промежуточных вызовов
+      return fetch(getProbeUrl(savedPath))
+        .then((r) => r.json())
+        .then((info) => {
+          if (info.direct) {
+            Player.playDirect(streamUrl, label, null, 'direct');
+          } else {
+            Player.video.src = streamUrl;
+            Player.video.play().catch(() => {});
+            Player.setTranscodeState(savedPath, label, info.duration || 0, savedTime);
+          }
+        })
+        .catch(() => {
           Player.video.src = streamUrl;
           Player.video.play().catch(() => {});
-          // Обновляем внутреннее состояние плеера
-          Player.setTranscodeState(savedPath, label, info.duration || 0, savedTime);
-        }
-      })
-      .catch(() => {
-        Player.video.src = streamUrl;
-        Player.video.play().catch(() => {});
-        Player.setTranscodeState(savedPath, label, 0, savedTime);
-      });
-  }, 500);
+          Player.setTranscodeState(savedPath, label, 0, savedTime);
+        });
+    });
 }
 
+let _inlineSubBlobUrl = null;
 function loadAndAttachSubtitles(filePath, subIndex) {
-  const subUrl = 'http://127.0.0.1:7788/subtitle?path=' + encodeURIComponent(filePath) + '&index=' + subIndex;
+  const subUrl = getSubtitleUrl(filePath, subIndex);
   fetch(subUrl)
     .then((r) => r.text())
     .then((vtt) => {
@@ -279,14 +295,15 @@ function loadAndAttachSubtitles(filePath, subIndex) {
         console.warn('Субтитры: некорректный WebVTT ответ');
         return;
       }
+      if (_inlineSubBlobUrl) { URL.revokeObjectURL(_inlineSubBlobUrl); _inlineSubBlobUrl = null; }
       const blob = new Blob([vtt], { type: 'text/vtt' });
-      const blobUrl = URL.createObjectURL(blob);
+      _inlineSubBlobUrl = URL.createObjectURL(blob);
       function attach() {
         Array.from(Player.video.querySelectorAll('track')).forEach((t) => t.remove());
         const track = document.createElement('track');
         track.kind = 'subtitles';
         track.label = 'Sub';
-        track.src = blobUrl;
+        track.src = _inlineSubBlobUrl;
         track.default = true;
         Player.video.appendChild(track);
         setTimeout(() => {
@@ -303,6 +320,10 @@ function loadAndAttachSubtitles(filePath, subIndex) {
 }
 
 function closePlayer() {
+  if (_inlineSubBlobUrl) {
+    URL.revokeObjectURL(_inlineSubBlobUrl);
+    _inlineSubBlobUrl = null;
+  }
   fetch(getKillUrl()).catch(() => {});
   Player.stop();
   if (pathStack.length) {

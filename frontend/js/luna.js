@@ -39,3 +39,4 @@ function getSubtitleUrl(filePath, streamIndex) {
 }
 
 function getKillUrl() { return SERVICE_BASE + '/kill'; }
+function getPositionUrl() { return SERVICE_BASE + '/position'; }

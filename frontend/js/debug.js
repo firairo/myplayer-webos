@@ -199,7 +199,12 @@ const Debug = (() => {
     el.textContent = head + '\n' + body.join('\n');
   }
 
-  function toggle() { visible = !visible; render(); }
+  function toggle() {
+    visible = !visible;
+    const playerActive = document.getElementById('screen-player').classList.contains('active');
+    if (visible && playerActive) _startInterval(); else _stopInterval();
+    render();
+  }
   function nextPage() { page = (page + 1) % PAGES; svcFetchedAt = 0; render(); }
   function toggleTransparent() {
     const on = document.documentElement.classList.toggle('playing');
@@ -226,7 +231,26 @@ const Debug = (() => {
     else if (e.keyCode === 82) toggleControls();
   });
 
-  setInterval(render, 700);
+  // Интервал отладки: запускаем только когда оверлей виден, останавливаем когда скрыт.
+  // Предотвращает постоянные CPU-циклы 700мс даже на экране Home/Browser.
+  let _debugInterval = null;
+
+  function _startInterval() {
+    if (_debugInterval) return;
+    _debugInterval = setInterval(render, 700);
+  }
+
+  function _stopInterval() {
+    if (_debugInterval) { clearInterval(_debugInterval); _debugInterval = null; }
+  }
+
+  // Следим за сменой экрана: если плеер неактивен — незачем рендерить
+  const _screenObserver = new MutationObserver(() => {
+    const playerActive = document.getElementById('screen-player').classList.contains('active');
+    if (visible && playerActive) _startInterval(); else _stopInterval();
+  });
+  _screenObserver.observe(document.getElementById('screen-player'), { attributes: true, attributeFilter: ['class'] });
+
   log('старт приложения ' + APP_BUILD);
   return { log, toggle, nextPage };
 })();

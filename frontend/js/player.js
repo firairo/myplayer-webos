@@ -28,11 +28,6 @@ const Player = (() => {
     nowPlaying.textContent = currentLabel;
   }
 
-  let currentBlobUrl = null;
-
-  function revokeBlobUrl() {
-    if (currentBlobUrl) { URL.revokeObjectURL(currentBlobUrl); currentBlobUrl = null; }
-  }
 
   function attachSubsIfNeeded() {
     if (currentSubtitlePath) attachSubtitles(video, currentSubtitlePath);
@@ -40,6 +35,7 @@ const Player = (() => {
 
   /** Прямое воспроизведение по URL (обычная раздача или тестовый поток). */
   function playDirect(src, label, subtitlePath, modeName) {
+    stopMemPoller();
     mode = modeName || 'direct';
     baseOffset = 0;
     knownDuration = 0;
@@ -48,10 +44,13 @@ const Player = (() => {
     video.src = src;
     video.play().catch((e) => console.warn('play() отклонён:', e));
     video.addEventListener('loadedmetadata', attachSubsIfNeeded, { once: true });
+    startMemPoller();
   }
 
   /** Воспроизведение через сервис-стример с ремуксом/перекодированием. */
   function playTranscoded(filePath, label, subtitlePath, duration, startAt) {
+    stopPositionPoller();
+    stopMemPoller();
     mode = 'transcode';
     baseOffset = startAt || 0;
     lastKnownTime = startAt || 0;
@@ -59,9 +58,18 @@ const Player = (() => {
     currentSubtitlePath = subtitlePath || null;
     currentPath = filePath;
     setLabel(label);
-    video.src = getStreamUrl(filePath) + '&start=' + encodeURIComponent(baseOffset);
-    video.play().catch((e) => console.warn('play() отклонён:', e));
-    video.addEventListener('loadedmetadata', attachSubsIfNeeded, { once: true });
+
+    // Дожидаемся реального завершения старого ffmpeg перед запуском нового
+    fetch(getKillUrl())
+      .catch(() => {})
+      .then(() => new Promise((r) => setTimeout(r, 150)))
+      .then(() => {
+        if (mode !== 'transcode' || currentPath !== filePath) return;
+        video.src = getStreamUrl(filePath) + '&start=' + encodeURIComponent(baseOffset);
+        video.play().catch((e) => console.warn('play() отклонён:', e));
+        video.addEventListener('loadedmetadata', attachSubsIfNeeded, { once: true });
+        startPositionPoller();
+      });
   }
 
   /** Тестовый поток, который генерирует сам ffmpeg на TV. */
@@ -101,6 +109,8 @@ const Player = (() => {
 
   function stop() {
     stopPositionPoller();
+    stopMemPoller();
+    if (typeof clearSubtitles === 'function') clearSubtitles(video);
     video.pause();
     video.removeAttribute('src');
     video.load();
@@ -108,6 +118,7 @@ const Player = (() => {
     baseOffset = 0;
     knownDuration = 0;
     lastKnownTime = 0;
+    memWarnShown = false;
   }
 
   function togglePlay() {
@@ -116,10 +127,17 @@ const Player = (() => {
 
   let lastKnownTime = 0;  // последняя известная позиция для transcode
 
+  // Единый обработчик timeupdate: обновляет lastKnownTime и UI прогресс-бара
   video.addEventListener('timeupdate', () => {
+    if (seeking) return;
     if (mode === 'transcode' && video.currentTime > 0) {
       lastKnownTime = baseOffset + video.currentTime;
     }
+    const cur = displayedTime();
+    const dur = displayedDuration();
+    timeCurrent.textContent = fmt(cur);
+    timeDuration.textContent = fmt(dur);
+    if (dur) seek.value = String((cur / dur) * 1000);
   });
 
   function displayedTime() {
@@ -131,7 +149,8 @@ const Player = (() => {
   }
 
   function displayedDuration() {
-    return mode === 'transcode' ? knownDuration : video.duration;
+    if (mode === 'transcode') return knownDuration || video.duration || 0;
+    return video.duration || 0;
   }
 
   function seekBy(deltaSec) {
@@ -156,23 +175,109 @@ const Player = (() => {
 
   // Polling позиции для transcode-режима (раз в секунду)
   let positionPoller = null;
+  // Порог предупреждения о памяти (МБ свободно)
+  const MEM_WARN_MB = 60;
+  const MEM_FLUSH_MB = 75;   // сброс буфера только при реальном приближении к исчерпанию RAM
+  let memWarnShown = false;
+  let lastFlushTime = 0;     // timestamp последнего сброса буфера
+  const FLUSH_COOLDOWN = 3 * 60 * 1000; // не чаще раза в 3 минуты
+
+  /**
+   * Сброс буфера: перезапускаем стрим с текущей позиции.
+   * Браузер webOS (старый Chromium) бесконечно копит буфер MPEG-TS потока
+   * потому что это непрерывный HTTP-ответ без Range. Единственный способ
+   * освободить эту память — задать video.src заново.
+   */
+  function flushVideoBuffer() {
+    if (mode !== 'transcode') return;
+    if (!currentPath) return;
+    const now = Date.now();
+    if (now - lastFlushTime < FLUSH_COOLDOWN) return; // кулдаун
+    lastFlushTime = now;
+
+    const savedTime = displayedTime();
+    const savedPath = currentPath;
+    const savedLabel = currentLabel;
+    const savedSub = currentSubtitlePath;
+    const savedDur = knownDuration;
+
+    console.log('[mem-flush] Перезапуск стрима с ' + savedTime.toFixed(1) + 'с для сброса буфера браузера');
+
+    // Останавливаем текущий поток
+    fetch(getKillUrl()).catch(() => {});
+    stopPositionPoller();
+
+    // Очищаем video — это сбрасывает внутренний буфер Chromium
+    video.pause();
+    video.removeAttribute('src');
+    video.load();
+
+    // Перезапускаем через небольшую паузу (даём время на cleanup)
+    setTimeout(() => {
+      playTranscoded(savedPath, savedLabel, savedSub, savedDur, savedTime > 2 ? savedTime : 0);
+    }, 500);
+  }
+
+  function checkMemory(freeMB) {
+    if (typeof freeMB !== 'number') return;
+
+    // Автоматический сброс буфера при падении памяти
+    if (freeMB < MEM_FLUSH_MB && mode === 'transcode') {
+      flushVideoBuffer();
+    }
+
+    if (freeMB < MEM_WARN_MB) {
+      if (!memWarnShown) {
+        memWarnShown = true;
+        console.warn('[mem] НИЗКАЯ ПАМЯТЬ: свободно ' + freeMB + ' МБ');
+      }
+      const label = currentLabel || '';
+      nowPlaying.textContent = '⚠️ Мало памяти (' + freeMB + ' МБ) · ' + label;
+    } else {
+      memWarnShown = false;
+      // Восстанавливаем нормальный лейбл если он был заменён предупреждением
+      if (nowPlaying.textContent.startsWith('⚠️')) {
+        nowPlaying.textContent = currentLabel || '';
+      }
+    }
+  }
+
   function startPositionPoller() {
-    stopPositionPoller(); // всегда останавливаем старый
+    stopPositionPoller();
     positionPoller = setInterval(() => {
       if (mode !== 'transcode') { stopPositionPoller(); return; }
       fetch(getPositionUrl()).then((r) => r.json()).then((d) => {
         if (d.running && d.currentSec > 0) {
-          lastKnownTime = d.currentSec;
+          lastKnownTime = baseOffset + d.currentSec;
+          // Не трогаем UI пока пользователь тащит ползунок — иначе скачет
+          if (seeking) return;
           const dur = knownDuration;
-          timeCurrent.textContent = fmt(d.currentSec);
+          timeCurrent.textContent = fmt(lastKnownTime);
           timeDuration.textContent = fmt(dur);
-          if (dur) seek.value = String((d.currentSec / dur) * 1000);
+          if (dur) seek.value = String((lastKnownTime / dur) * 1000);
         }
+        checkMemory(d.freeMB);
       }).catch(() => {});
     }, 1000);
   }
   function stopPositionPoller() {
     if (positionPoller) { clearInterval(positionPoller); positionPoller = null; }
+  }
+
+  // Лёгкий мониторинг памяти для direct-режима (раз в 30 секунд)
+  // В transcode-режиме память проверяется в positionPoller каждую секунду
+  let memPoller = null;
+  function startMemPoller() {
+    stopMemPoller();
+    memPoller = setInterval(() => {
+      if (mode === 'transcode' || mode === 'idle') { stopMemPoller(); return; }
+      fetch(getPositionUrl()).then((r) => r.json()).then((d) => {
+        checkMemory(d.freeMB);
+      }).catch(() => {});
+    }, 30000);
+  }
+  function stopMemPoller() {
+    if (memPoller) { clearInterval(memPoller); memPoller = null; }
   }
 
   video.addEventListener('error', () => {
@@ -182,14 +287,6 @@ const Player = (() => {
     nowPlaying.textContent = '⚠️ ' + msg;
   });
 
-  video.addEventListener('timeupdate', () => {
-    if (seeking) return;
-    const cur = displayedTime();
-    const dur = displayedDuration();
-    timeCurrent.textContent = fmt(cur);
-    timeDuration.textContent = fmt(dur);
-    if (dur) seek.value = String((cur / dur) * 1000);
-  });
 
   seek.addEventListener('input', () => {
     seeking = true;

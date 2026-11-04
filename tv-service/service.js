@@ -10,8 +10,11 @@
  *   GET /probe?path=...              — всё о файле (потоки, кодеки, план: direct/remux/reencode, команда ffmpeg)
  *   GET /stream?path=...&start=N     — раздача файла (Range) или транскод/ремукс через ffmpeg
  *   GET /teststream?kind=...         — тестовые видео, которые генерирует сам ffmpeg
- *                                       kind: h264-frag | hevc10-frag | h264-file
- *   GET /debug                       — состояние сервиса и последнего запуска ffmpeg (для экрана отладки)
+ *   GET /tracks?path=...             — список аудио/субтитров дорожек
+ *   GET /subtitle?path=...&index=N   — извлечение субтитров в WebVTT
+ *   GET /kill                        — убить текущий ffmpeg
+ *   GET /position                    — текущая позиция ffmpeg (для polling)
+ *   GET /debug                       — состояние сервиса и последнего запуска ffmpeg
  */
 
 const http = require('http');
@@ -19,22 +22,24 @@ const fs = require('fs');
 const path = require('path');
 const url = require('url');
 const os = require('os');
-const { spawn, execFileSync } = require('child_process');
+const { spawn, execFileSync, execFile } = require('child_process');
+const util = require('util');
 
-const PORT = process.env.MYPLAYER_PORT || 7788;
+const execFileAsync = util.promisify(execFile);
+
+const PORT = 7788;
 const STARTED_AT = Date.now();
 
-const FFMPEG_PATH = process.env.MYPLAYER_FFMPEG || '/home/root/bin/ffmpeg';
-const FFPROBE_PATH = process.env.MYPLAYER_FFPROBE || '/home/root/bin/ffprobe';
+const FFMPEG_PATH = '/home/root/bin/ffmpeg';
+const FFPROBE_PATH = '/home/root/bin/ffprobe';
 
 // Максимальная ширина видео при перекодировании (99999 = без ограничения).
-const TRANSCODE_MAX_WIDTH = process.env.MYPLAYER_MAX_WIDTH ? parseInt(process.env.MYPLAYER_MAX_WIDTH, 10) : 99999;
+const TRANSCODE_MAX_WIDTH = 99999;
 
-// Телевизоры LG аппаратно декодируют 10-бит HEVC/HDR сами — по умолчанию
-// такое видео просто копируем. true = принудительно перекодировать в 8-бит H.264.
-const FORCE_REENCODE_HIGH_BIT_DEPTH = process.env.MYPLAYER_FORCE_REENCODE === 'true';
+// true = принудительно перекодировать 10-бит HEVC/HDR в 8-бит H.264.
+const FORCE_REENCODE_HIGH_BIT_DEPTH = false;
 
-const ROOTS = (process.env.MYPLAYER_ROOTS || '/tmp/usb').split(':').filter(Boolean);
+const ROOTS = ['/tmp/usb'];
 
 const DIRECT_EXT = new Set(['.mp4', '.m4v', '.mov', '.webm']);
 const NATIVE_VIDEO_CODECS = new Set(['h264', 'hevc']);
@@ -48,39 +53,19 @@ const debugState = {
   direct: null    // последняя раздача файла напрямую
 };
 
-// ---------- управление памятью ----------
-const MAX_MEMORY_MB = 200; // максимальная память в MB
-setInterval(() => {
-  const used = process.memoryUsage().heapUsed / 1024 / 1024;
-  if (used > MAX_MEMORY_MB) {
-    console.log('[memory] GC triggered, heap used:', used.toFixed(2), 'MB');
-    if (global.gc) {
-      global.gc();
-    }
-  }
-}, 60000); // проверка каждую минуту
-
-// ---------- валидация путей ----------
-function isValidPath(filePath) {
+// ---------- защита от path traversal ----------
+function isPathAllowed(filePath) {
   if (!filePath) return false;
+  // HTTP(S) URL-ы пропускаем (ffprobe/ffmpeg умеют работать с ними)
+  if (/^https?:\/\//i.test(filePath)) return true;
   const resolved = path.resolve(filePath);
-  return ROOTS.some(root => {
-    try {
-      const rootResolved = path.resolve(root);
-      return resolved.startsWith(rootResolved);
-    } catch (e) {
-      return false;
-    }
-  });
-}
-
-function sanitizePath(filePath) {
-  if (!filePath) return null;
-  const resolved = path.resolve(filePath);
-  if (!isValidPath(resolved)) {
-    return null;
+  for (const root of ROOTS) {
+    const resolvedRoot = path.resolve(root);
+    if (resolved.startsWith(resolvedRoot + '/') || resolved === resolvedRoot) return true;
   }
-  return resolved;
+  // Разрешаем /tmp/ для временных файлов (тесты, субтитры)
+  if (resolved.startsWith('/tmp/')) return true;
+  return false;
 }
 
 // ---------- утилиты ----------
@@ -143,11 +128,11 @@ function sendJson(res, code, obj) {
   res.end(JSON.stringify(obj));
 }
 
-// ---------- ffprobe ----------
-function probeFile(filePath) {
-  const raw = execFileSync(FFPROBE_PATH, [
+// ---------- ffprobe (async — не блокирует event loop) ----------
+async function probeFile(filePath) {
+  const { stdout: raw } = await execFileAsync(FFPROBE_PATH, [
     '-v', 'quiet', '-print_format', 'json', '-show_format', '-show_streams', filePath
-  ], { maxBuffer: 10 * 1024 * 1024, timeout: 30000 }).toString();
+  ], { maxBuffer: 2 * 1024 * 1024 });
 
   const data = JSON.parse(raw);
   const allStreams = data.streams || [];
@@ -211,18 +196,18 @@ function buildPlan(filePath, info, startSec, audioIndex, subIndex) {
 
   let kind;
   let vArgs;
-  let inputArgs = [];  // доп. аргументы ПЕРЕД -i (например, явный декодер)
+  let inputArgs = [];
+  let isRemux = false;
 
   if (!info) {
     kind = 'blind (ffprobe не сработал)';
     vArgs = ['-c:v', 'copy'];
+    isRemux = true;
   } else if (!info.hasVideo) {
     kind = 'audio-only';
     vArgs = ['-vn'];
+    isRemux = true;
   } else if (info.vcodec === 'av1') {
-    // AV1: явно указываем libdav1d декодер + перекодируем в H.264
-    // needsBuffer=true: ждём накопления буфера перед отдачей браузеру
-    // (иначе браузер рвёт соединение пока AV1 декодируется)
     kind = 'reencode AV1->h264 (libdav1d)';
     inputArgs = ['-c:v', 'libdav1d'];
     vArgs = [
@@ -232,6 +217,7 @@ function buildPlan(filePath, info, startSec, audioIndex, subIndex) {
   } else if (!needsReencode) {
     kind = 'remux (видео копируется)';
     vArgs = ['-c:v', 'copy'];
+    isRemux = true;
   } else if (isHdr(info)) {
     kind = 'reencode HDR->SDR';
     vArgs = [
@@ -250,14 +236,16 @@ function buildPlan(filePath, info, startSec, audioIndex, subIndex) {
     ? (info && NATIVE_AUDIO_CODECS.has(info.acodec) ? ['-c:a', 'copy'] : ['-c:a', 'aac', '-b:a', '192k', '-bufsize', '192k'])
     : ['-an'];
 
+  // Ограничиваем скорость отдачи ffmpeg:
+  // Remux: readrate 1.3 — даёт небольшой запас (30%), но не позволяет ffmpeg заливать гигабайты в буфер плеера и переполнять RAM.
+  // Reencode: readrate 2.0 — запас для транскодинга.
+  const readrateArgs = isRemux ? ['-readrate', '1.3'] : ['-readrate', '2.0'];
+
   const args = [
     '-nostdin', '-hide_banner',
     ...(startSec > 0 ? ['-ss', String(startSec)] : []),
     ...inputArgs,
-    // -readrate 1.2: читаем файл не быстрее 1.2x реального времени.
-    // Это предотвращает накопление данных в буфере Node/браузера и OOM.
-    // Небольшой запас (1.2 а не 1.0) чтобы не было пауз при декодировании.
-    '-readrate', '1.05',
+    ...readrateArgs,
     '-i', filePath,
     // Видео: всегда берём дефолтный видео-поток
     ...(info && info.hasVideo && info.vIndex !== undefined ? ['-map', '0:' + info.vIndex] : []),
@@ -272,19 +260,36 @@ function buildPlan(filePath, info, startSec, audioIndex, subIndex) {
     '-f', 'mpegts',
     'pipe:1'
   ];
-  const needsBuffer = true; // всегда буферизуем
-  return { kind, args, needsBuffer };
+  return { kind, args };
 }
 
-// ---------- запуск ffmpeg в HTTP-ответ ----------
+// ---------- управление процессом ffmpeg ----------
 function spawnFfmpeg(args) {
-  return NICE_AVAILABLE
-    ? spawn('nice', ['-n', '15', FFMPEG_PATH, ...args])
-    : spawn(FFMPEG_PATH, args);
+  // Ограничиваем буферы stdio чтобы Node не копил данные в RAM.
+  // highWaterMark=65536 (64KB) вместо дефолтных ~1MB для stdout.
+  const opts = { stdio: ['ignore', 'pipe', 'pipe'] };
+  const proc = NICE_AVAILABLE
+    ? spawn('nice', ['-n', '15', FFMPEG_PATH, ...args], opts)
+    : spawn(FFMPEG_PATH, args, opts);
+  // Уменьшаем буфер stdout — основной потребитель RAM при стриминге
+  if (proc.stdout) proc.stdout.highWaterMark = 64 * 1024;
+  return proc;
+}
+
+// Убиваем текущий ffmpeg перед запуском нового — предотвращает зомби-процессы
+function killActiveFFmpeg() {
+  const f = debugState.ffmpeg;
+  if (f && f.running && f.pid) {
+    try { process.kill(f.pid, 'SIGKILL'); } catch (e) { /* уже мёртв */ }
+    f.running = false;
+    console.log('[ffmpeg] принудительно убит pid=' + f.pid);
+  }
 }
 
 function runFfmpeg(req, res, args, meta) {
-  res.setMaxListeners(20);
+  // Убиваем предыдущий ffmpeg перед запуском нового
+  killActiveFFmpeg();
+
   const ff = spawnFfmpeg(args);
   const st = {
     kind: meta.kind, path: meta.path || null,
@@ -297,11 +302,14 @@ function runFfmpeg(req, res, args, meta) {
   debugState.ffmpeg = st;
   console.log('[ffmpeg] pid=' + ff.pid + ' kind=' + meta.kind);
 
-  // Backpressure: пишем в ответ через drain чтобы не накапливать данные в RAM.
-  // Если браузер не успевает читать — ffmpeg автоматически притормаживает.
-  // Это предотвращает OOM при длительном воспроизведении 4K.
+  // Backpressure: флаг draining предотвращает накопление drain-слушателей.
+  // Суть проблемы: res.once('drain') добавляется при каждом вызове pump()
+  // пока res.write() возвращает false. Если 'readable' файрится несколько
+  // раз до drain — получаем N слушателей и утечку памяти.
+  // Решение: входим в pump() только если мы НЕ ждём drain прямо сейчас.
   let headersSent = false;
   let ffEnded = false;
+  let draining = false;
 
   function sendHeaders() {
     if (headersSent) return;
@@ -310,15 +318,20 @@ function runFfmpeg(req, res, args, meta) {
   }
 
   function pump() {
+    if (draining) return; // уже ждём drain — не добавляем ещё один слушатель
     if (!ff.stdout.readable) return;
     let chunk;
     while ((chunk = ff.stdout.read()) !== null) {
       if (!headersSent) sendHeaders();
       st.bytesSent += chunk.length;
       if (!res.write(chunk)) {
-        // Буфер записи переполнен — ждём drain прежде чем читать дальше
+        draining = true;
         ff.stdout.pause();
-        res.once('drain', () => { ff.stdout.resume(); });
+        res.once('drain', () => {
+          draining = false;
+          ff.stdout.resume();
+          pump(); // продолжаем после того как буфер освободился
+        });
         return;
       }
     }
@@ -337,7 +350,7 @@ function runFfmpeg(req, res, args, meta) {
 
   ff.stderr.on('data', (c) => {
     const txt = c.toString();
-    st.stderrTail = (st.stderrTail + txt).slice(-3000);
+    st.stderrTail = (st.stderrTail + txt).slice(-1500);
     const m = /time=([\d:]+\.?\d*)/.exec(txt);
     if (m) {
       const parts = m[1].split(':');
@@ -356,6 +369,8 @@ function runFfmpeg(req, res, args, meta) {
     st.running = false; st.exitCode = code; st.signal = signal;
     console.log('[ffmpeg] завершился code=' + code + ' signal=' + signal + ' bytes=' + st.bytesSent + ' closedByClient=' + st.closedByClient);
     if (code !== 0 && code !== null) console.log('[ffmpeg] stderr:\n' + st.stderrTail);
+    // Очищаем хвост stderr после завершения — он уже залогирован, держать в памяти незачем
+    setTimeout(() => { if (st.stderrTail) st.stderrTail = ''; }, 5000);
   });
 
   req.on('close', () => {
@@ -419,276 +434,257 @@ function ensureTestFile(cb) {
 }
 
 // ---------- сервер ----------
-const server = http.createServer((req, res) => {
-  const parsed = url.parse(req.url, true);
-  const filePath = parsed.query.path;
+const server = http.createServer(async (req, res) => {
+  // CORS — без этого fetch() из webOS-приложения может быть заблокирован
+  res.setHeader('Access-Control-Allow-Origin', '*');
+  res.setHeader('Access-Control-Allow-Headers', 'Range');
+  res.setHeader('Access-Control-Expose-Headers', 'Content-Range, Accept-Ranges, Content-Length');
+  if (req.method === 'OPTIONS') { res.writeHead(204); res.end(); return; }
 
-  if (parsed.pathname === '/listDir') {
-    if (!filePath) {
-      const mounts = findUsbMountPoints();
-      sendJson(res, 200, { entries: mounts.length === 1 ? safeReaddir(mounts[0].path) : mounts });
-      return;
-    }
-    const sanitized = sanitizePath(filePath);
-    if (!sanitized) {
-      sendJson(res, 403, { error: 'Invalid path' });
-      return;
-    }
-    sendJson(res, 200, { entries: safeReaddir(sanitized) });
-    return;
-  }
+  try {
+    const parsed = url.parse(req.url, true);
+    const filePath = parsed.query.path;
 
-  if (parsed.pathname === '/kill') {
-    const f = debugState.ffmpeg;
-    if (f && f.running && f.pid) {
-      try { process.kill(f.pid, 'SIGKILL'); } catch (e) { /* уже мёртв */ }
-      f.running = false;
-      console.log('[kill] убили ffmpeg pid=' + f.pid);
-    }
-    sendJson(res, 200, { ok: true });
-    return;
-  }
-
-  if (parsed.pathname === '/position') {
-    const f = debugState.ffmpeg;
-    sendJson(res, 200, {
-      running: !!(f && f.running),
-      currentSec: (f && f.currentSec) || 0,
-      bytesSent: (f && f.bytesSent) || 0
-    });
-    return;
-  }
-
-  if (parsed.pathname === '/debug') {
-    const mem = process.memoryUsage();
-    sendJson(res, 200, {
-      service: {
-        node: process.version, arch: os.arch(), uptimeSec: Math.round((Date.now() - STARTED_AT) / 1000),
-        loadavg: os.loadavg().map((x) => x.toFixed(2)), freeMemMB: Math.round(os.freemem() / 1048576),
-        totalMemMB: Math.round(os.totalmem() / 1048576), cpus: os.cpus().length,
-        ffmpeg: ffmpegAvailable(), ffprobe: ffprobeAvailable(), ffmpegVersion: FFMPEG_VERSION, nice: NICE_AVAILABLE,
-        forceReencode10bit: FORCE_REENCODE_HIGH_BIT_DEPTH, maxWidth: TRANSCODE_MAX_WIDTH,
-        memory: {
-          heapUsed: Math.round(mem.heapUsed / 1048576),
-          heapTotal: Math.round(mem.heapTotal / 1048576),
-          rss: Math.round(mem.rss / 1048576),
-          external: Math.round(mem.external / 1048576)
-        }
-      },
-      ffmpeg: debugState.ffmpeg
-        ? Object.assign({}, debugState.ffmpeg, { elapsedSec: Math.round((Date.now() - debugState.ffmpeg.startedAt) / 1000) })
-        : null,
-      direct: debugState.direct
-    });
-    return;
-  }
-
-  if (parsed.pathname === '/probe') {
-    console.log('[probe] path=' + filePath);
-    if (!filePath) { sendJson(res, 400, { error: 'Missing path' }); return; }
-    const sanitized = sanitizePath(filePath);
-    if (!sanitized) {
-      sendJson(res, 403, { error: 'Invalid path' });
-      return;
-    }
-    const extIsDirect = DIRECT_EXT.has(path.extname(sanitized).toLowerCase());
-
-    if (!ffprobeAvailable()) {
-      sendJson(res, 200, {
-        duration: 0, hasVideo: true, hasAudio: true, direct: extIsDirect,
-        warning: extIsDirect ? null : 'ffprobe не найден на TV — для этого формата нужен ffmpeg'
-      });
-      return;
-    }
-    try {
-      const info = probeFile(sanitized);
-      info.direct = fs.existsSync(sanitized) ? isDirectPlayable(sanitized, info) : false;
-      if (info.direct) {
-        info.plan = { kind: 'direct (файл отдаётся как есть, Range)', cmd: null };
-      } else if (ffmpegAvailable()) {
-        const plan = buildPlan(sanitized, info, 0);
-        info.plan = { kind: plan.kind, cmd: 'ffmpeg ' + plan.args.join(' ') };
-      } else {
-        info.warning = 'Нужен транскод, но ffmpeg не найден на TV';
+    if (parsed.pathname === '/listDir') {
+      if (!filePath) {
+        const mounts = findUsbMountPoints();
+        sendJson(res, 200, { entries: mounts.length === 1 ? safeReaddir(mounts[0].path) : mounts });
+        return;
       }
-      sendJson(res, 200, info);
-    } catch (e) {
-      sendJson(res, 200, {
-        error: e.message, duration: 0, hasVideo: true, hasAudio: true, direct: extIsDirect,
-        warning: extIsDirect ? null : 'ffprobe упал — не удалось определить кодеки'
-      });
-    }
-    return;
-  }
-
-  if (parsed.pathname === '/subtitle') {
-    if (!filePath) { sendJson(res, 400, { error: 'Missing path' }); return; }
-    const sanitized = sanitizePath(filePath);
-    if (!sanitized) {
-      sendJson(res, 403, { error: 'Invalid path' });
+      if (!isPathAllowed(filePath)) { sendJson(res, 403, { error: 'Path not allowed' }); return; }
+      sendJson(res, 200, { entries: safeReaddir(filePath) });
       return;
     }
-    const sidx = parsed.query.index;
-    if (!sidx) { sendJson(res, 400, { error: 'Missing index' }); return; }
-    if (!ffmpegAvailable()) { res.writeHead(500); res.end('ffmpeg not found'); return; }
 
-    // ffmpeg не умеет писать WebVTT в pipe (non-seekable) — пишем во временный файл
-    const tmpVtt = '/tmp/vlcwebos_sub_' + Date.now() + '.vtt';
-    const args = ['-nostdin', '-hide_banner', '-y', '-i', sanitized, '-map', '0:' + sidx, '-c:s', 'webvtt', tmpVtt];
-    console.log('[subtitle] конвертирую дорожку ' + sidx + ' -> ' + tmpVtt);
-    const ff = spawn(FFMPEG_PATH, args);
-    let ffErr = '';
-    ff.stderr.on('data', (c) => { ffErr = (ffErr + c.toString()).slice(-2000); });
-    ff.on('close', (code) => {
-      if (code !== 0) {
-        console.error('[subtitle] ffmpeg code=' + code + ' stderr:\n' + ffErr);
-        res.writeHead(500, { 'Content-Type': 'text/plain' });
-        res.end('Ошибка конвертации: ' + ffErr.slice(-300));
+    if (parsed.pathname === '/kill') {
+      killActiveFFmpeg();
+      sendJson(res, 200, { ok: true });
+      return;
+    }
+
+    if (parsed.pathname === '/position') {
+      const f = debugState.ffmpeg;
+      sendJson(res, 200, {
+        running: !!(f && f.running),
+        currentSec: (f && f.currentSec) || 0,
+        bytesSent: (f && f.bytesSent) || 0,
+        freeMB: Math.round(os.freemem() / 1048576)
+      });
+      return;
+    }
+
+    if (parsed.pathname === '/debug') {
+      sendJson(res, 200, {
+        service: {
+          node: process.version, arch: os.arch(), uptimeSec: Math.round((Date.now() - STARTED_AT) / 1000),
+          loadavg: os.loadavg().map((x) => x.toFixed(2)), freeMemMB: Math.round(os.freemem() / 1048576),
+          totalMemMB: Math.round(os.totalmem() / 1048576), cpus: os.cpus().length,
+          ffmpeg: ffmpegAvailable(), ffprobe: ffprobeAvailable(), ffmpegVersion: FFMPEG_VERSION, nice: NICE_AVAILABLE,
+          forceReencode10bit: FORCE_REENCODE_HIGH_BIT_DEPTH, maxWidth: TRANSCODE_MAX_WIDTH
+        },
+        ffmpeg: debugState.ffmpeg
+          ? Object.assign({}, debugState.ffmpeg, { elapsedSec: Math.round((Date.now() - debugState.ffmpeg.startedAt) / 1000) })
+          : null,
+        direct: debugState.direct
+      });
+      return;
+    }
+
+    if (parsed.pathname === '/probe') {
+      console.log('[probe] path=' + filePath);
+      if (!filePath) { sendJson(res, 400, { error: 'Missing path' }); return; }
+      if (!isPathAllowed(filePath)) { sendJson(res, 403, { error: 'Path not allowed' }); return; }
+      const extIsDirect = DIRECT_EXT.has(path.extname(filePath).toLowerCase());
+
+      if (!ffprobeAvailable()) {
+        sendJson(res, 200, {
+          duration: 0, hasVideo: true, hasAudio: true, direct: extIsDirect,
+          warning: extIsDirect ? null : 'ffprobe не найден на TV — для этого формата нужен ffmpeg'
+        });
         return;
       }
       try {
-        const vtt = fs.readFileSync(tmpVtt, 'utf-8');
-        try { fs.unlinkSync(tmpVtt); } catch (_) {}
-        console.log('[subtitle] готово, ' + vtt.length + ' байт');
-        res.writeHead(200, { 'Content-Type': 'text/vtt; charset=utf-8', 'Cache-Control': 'no-store' });
-        res.end(vtt);
-      } catch (e) {
-        console.error('[subtitle] ошибка чтения файла:', e);
-        res.writeHead(500); res.end(e.message);
-      }
-    });
-    ff.on('error', (e) => { console.error('[subtitle] spawn error:', e); res.writeHead(500); res.end(e.message); });
-    req.on('close', () => { try { ff.kill('SIGKILL'); } catch (_) {} });
-    return;
-  }
-
-  if (parsed.pathname === '/tracks') {
-    if (!filePath) { sendJson(res, 400, { error: 'Missing path' }); return; }
-    const sanitized = sanitizePath(filePath);
-    if (!sanitized) {
-      sendJson(res, 403, { error: 'Invalid path' });
-      return;
-    }
-    console.log('[tracks] path=' + sanitized);
-    if (!ffprobeAvailable()) { sendJson(res, 200, { audio: [], subs: [] }); return; }
-    try {
-      const info = probeFile(sanitized);
-      const audio = (info.streams || [])
-        .filter((s) => s.t === 'audio')
-        .map((s) => ({ index: s.i, codec: s.c, channels: s.ch, layout: s.layout, lang: s.lang, label: [s.lang, s.c, s.layout].filter(Boolean).join(' ') }));
-      const subs = (info.streams || [])
-        .filter((s) => s.t === 'subtitle')
-        .map((s) => ({ index: s.i, codec: s.c, lang: s.lang, label: [s.lang, s.c].filter(Boolean).join(' ') }));
-      console.log('[tracks] audio=' + audio.length + ' subs=' + subs.length);
-      sendJson(res, 200, { audio, subs });
-    } catch (e) {
-      console.error('[tracks] error:', e.message);
-      sendJson(res, 200, { audio: [], subs: [], error: e.message });
-    }
-    return;
-  }
-
-  if (parsed.pathname === '/stream') {
-    console.log('[stream] path=' + filePath + ' start=' + (parsed.query.start || '0') + ' range=' + (req.headers.range || '-'));
-    if (!filePath) { res.writeHead(400); res.end('Missing path'); return; }
-    const sanitized = sanitizePath(filePath);
-    if (!sanitized) {
-      res.writeHead(403, { 'Content-Type': 'text/plain; charset=utf-8' });
-      res.end('Invalid path');
-      return;
-    }
-
-    const startSec = parseFloat(parsed.query.start || '0') || 0;
-    const audioIndex = parsed.query.aid !== undefined ? parseInt(parsed.query.aid, 10) : null;
-    const subIndex = parsed.query.sid !== undefined ? parseInt(parsed.query.sid, 10) : null;
-    const localFile = fs.existsSync(sanitized);
-    const ext = path.extname(sanitized).toLowerCase();
-    const extIsDirect = DIRECT_EXT.has(ext);
-    const hasStart = !!(parsed.query.start || parsed.query.aid !== undefined || parsed.query.sid !== undefined);
-
-    let direct = false;
-    let info = null;
-    if (localFile && !hasStart) {
-      if (!ffprobeAvailable()) {
-        direct = extIsDirect;
-      } else {
-        try { info = probeFile(sanitized); direct = isDirectPlayable(sanitized, info); }
-        catch (e) { direct = extIsDirect; }
-      }
-    }
-
-    if (direct) { serveFileRange(req, res, sanitized, mimeFor(ext)); return; }
-
-    if (!ffmpegAvailable()) {
-      res.writeHead(415, { 'Content-Type': 'text/plain; charset=utf-8' });
-      res.end('Этот формат требует ffmpeg на TV, а он не найден: ' + FFMPEG_PATH);
-      return;
-    }
-    if (!info) { try { info = probeFile(sanitized); } catch (e) { info = null; } }
-
-    const plan = buildPlan(sanitized, info, startSec, audioIndex, subIndex);
-    if (!plan.args) {
-      res.writeHead(415, { 'Content-Type': 'application/json; charset=utf-8' });
-      res.end(JSON.stringify({ error: plan.kind, vcodec: info ? info.vcodec : null }));
-      return;
-    }
-    runFfmpeg(req, res, plan.args, { kind: plan.kind, path: sanitized, needsBuffer: plan.needsBuffer });
-    return;
-  }
-
-  if (parsed.pathname === '/teststream') {
-    const kind = parsed.query.kind;
-    console.log('[teststream] kind=' + kind + ' range=' + (req.headers.range || '-'));
-    if (!ffmpegAvailable()) {
-      res.writeHead(415, { 'Content-Type': 'text/plain; charset=utf-8' });
-      res.end('ffmpeg не найден: ' + FFMPEG_PATH);
-      return;
-    }
-    if (kind === 'h264-frag') {
-      runFfmpeg(req, res, [
-        '-nostdin', '-hide_banner', ...TEST_SRC, '-t', '60',
-        '-c:v', 'libx264', '-preset', 'ultrafast', '-pix_fmt', 'yuv420p', '-g', '48',
-        '-c:a', 'aac', '-b:a', '128k', ...FRAG_FLAGS, 'pipe:1'
-      ], { kind: 'TEST h264-ts (тест-картинка 720p, MPEG-TS поток)' });
-      return;
-    }
-    if (kind === 'hevc10-frag') {
-      // Тест C: берём реальный HEVC-файл с флешки и копируем видео напрямую в TS.
-      // Это точно то же самое, что делает плеер при воспроизведении MKV.
-      const testFile = '/tmp/usb/sda/sda2/VIDEO/Astérix & Obélix- Mission Cléopâtre (2002) UHD BDRip.4K.HDR.2160p.mkv';
-      const fallback = '/tmp/usb/sda/sda2/VIDEO';
-      // Берём первый попавшийся mkv если основной не найден
-      let src = testFile;
-      try {
-        if (!fs.existsSync(testFile)) {
-          const files = fs.readdirSync(fallback).filter((f) => f.endsWith('.mkv'));
-          src = path.join(fallback, files[0]);
+        const info = await probeFile(filePath);
+        info.direct = fs.existsSync(filePath) ? isDirectPlayable(filePath, info) : false;
+        if (info.direct) {
+          info.plan = { kind: 'direct (файл отдаётся как есть, Range)', cmd: null };
+        } else if (ffmpegAvailable()) {
+          const plan = buildPlan(filePath, info, 0);
+          info.plan = { kind: plan.kind, cmd: 'ffmpeg ' + plan.args.join(' ') };
+        } else {
+          info.warning = 'Нужен транскод, но ffmpeg не найден на TV';
         }
-      } catch (e) { /* используем основной */ }
-      runFfmpeg(req, res, [
-        '-nostdin', '-hide_banner',
-        '-t', '30',
-        '-i', src,
-        '-map', '0:0', '-map', '0:1', '-sn',
-        '-c:v', 'copy', '-c:a', 'aac', '-b:a', '256k',
-        '-avoid_negative_ts', 'make_zero',
-        ...FRAG_FLAGS, 'pipe:1'
-      ], { kind: 'TEST hevc-copy-ts (первые 30с реального HEVC MKV в TS)' });
+        sendJson(res, 200, info);
+      } catch (e) {
+        sendJson(res, 200, {
+          error: e.message, duration: 0, hasVideo: true, hasAudio: true, direct: extIsDirect,
+          warning: extIsDirect ? null : 'ffprobe упал — не удалось определить кодеки'
+        });
+      }
       return;
     }
-    if (kind === 'h264-file') {
-      ensureTestFile((err) => {
-        if (err) { res.writeHead(500, { 'Content-Type': 'text/plain; charset=utf-8' }); res.end(String(err)); return; }
-        serveFileRange(req, res, TEST_FILE, 'video/mp4');
-      });
-      return;
-    }
-    res.writeHead(400); res.end('unknown kind');
-    return;
-  }
 
-  res.writeHead(404);
-  res.end('Not found');
+    if (parsed.pathname === '/subtitle') {
+      if (!filePath) { sendJson(res, 400, { error: 'Missing path' }); return; }
+      if (!isPathAllowed(filePath)) { sendJson(res, 403, { error: 'Path not allowed' }); return; }
+      const sidx = parsed.query.index;
+      if (!sidx) { sendJson(res, 400, { error: 'Missing index' }); return; }
+      if (!ffmpegAvailable()) { res.writeHead(500); res.end('ffmpeg not found'); return; }
+
+      const tmpVtt = '/tmp/vlcwebos_sub_' + Date.now() + '.vtt';
+      const args = ['-nostdin', '-hide_banner', '-y', '-i', filePath, '-map', '0:' + sidx, '-c:s', 'webvtt', tmpVtt];
+      console.log('[subtitle] конвертирую дорожку ' + sidx + ' -> ' + tmpVtt);
+      const ff = spawn(FFMPEG_PATH, args);
+      let ffErr = '';
+      ff.stderr.on('data', (c) => { ffErr = (ffErr + c.toString()).slice(-2000); });
+
+      const cleanup = () => { try { fs.unlinkSync(tmpVtt); } catch (_) {} };
+
+      ff.on('close', (code) => {
+        if (code !== 0) {
+          cleanup();
+          console.error('[subtitle] ffmpeg code=' + code + ' stderr:\n' + ffErr);
+          res.writeHead(500, { 'Content-Type': 'text/plain' });
+          res.end('Ошибка конвертации: ' + ffErr.slice(-300));
+          return;
+        }
+        try {
+          const vtt = fs.readFileSync(tmpVtt, 'utf-8');
+          cleanup();
+          console.log('[subtitle] готово, ' + vtt.length + ' байт');
+          res.writeHead(200, { 'Content-Type': 'text/vtt; charset=utf-8', 'Cache-Control': 'no-store' });
+          res.end(vtt);
+        } catch (e) {
+          cleanup();
+          console.error('[subtitle] ошибка чтения файла:', e);
+          res.writeHead(500); res.end(e.message);
+        }
+      });
+      ff.on('error', (e) => { cleanup(); console.error('[subtitle] spawn error:', e); res.writeHead(500); res.end(e.message); });
+      req.on('close', () => { try { ff.kill('SIGKILL'); } catch (_) {} cleanup(); });
+      return;
+    }
+
+    if (parsed.pathname === '/tracks') {
+      if (!filePath) { sendJson(res, 400, { error: 'Missing path' }); return; }
+      if (!isPathAllowed(filePath)) { sendJson(res, 403, { error: 'Path not allowed' }); return; }
+      console.log('[tracks] path=' + filePath);
+      if (!ffprobeAvailable()) { sendJson(res, 200, { audio: [], subs: [] }); return; }
+      try {
+        const info = await probeFile(filePath);
+        const audio = (info.streams || [])
+          .filter((s) => s.t === 'audio')
+          .map((s) => ({ index: s.i, codec: s.c, channels: s.ch, layout: s.layout, lang: s.lang, label: [s.lang, s.c, s.layout].filter(Boolean).join(' ') }));
+        const subs = (info.streams || [])
+          .filter((s) => s.t === 'subtitle')
+          .map((s) => ({ index: s.i, codec: s.c, lang: s.lang, label: [s.lang, s.c].filter(Boolean).join(' ') }));
+        console.log('[tracks] audio=' + audio.length + ' subs=' + subs.length);
+        sendJson(res, 200, { audio, subs });
+      } catch (e) {
+        console.error('[tracks] error:', e.message);
+        sendJson(res, 200, { audio: [], subs: [], error: e.message });
+      }
+      return;
+    }
+
+    if (parsed.pathname === '/stream') {
+      console.log('[stream] path=' + filePath + ' start=' + (parsed.query.start || '0') + ' range=' + (req.headers.range || '-'));
+      if (!filePath) { res.writeHead(400); res.end('Missing path'); return; }
+      if (!isPathAllowed(filePath)) { res.writeHead(403); res.end('Path not allowed'); return; }
+
+      const startSec = parseFloat(parsed.query.start || '0') || 0;
+      const audioIndex = parsed.query.aid !== undefined ? parseInt(parsed.query.aid, 10) : null;
+      const subIndex = parsed.query.sid !== undefined ? parseInt(parsed.query.sid, 10) : null;
+      const localFile = fs.existsSync(filePath);
+      const ext = path.extname(filePath).toLowerCase();
+      const extIsDirect = DIRECT_EXT.has(ext);
+      const hasStart = !!(parsed.query.start || parsed.query.aid !== undefined || parsed.query.sid !== undefined);
+
+      let direct = false;
+      let info = null;
+      if (localFile && !hasStart) {
+        if (!ffprobeAvailable()) {
+          direct = extIsDirect;
+        } else {
+          try { info = await probeFile(filePath); direct = isDirectPlayable(filePath, info); }
+          catch (e) { direct = extIsDirect; }
+        }
+      }
+
+      if (direct) { serveFileRange(req, res, filePath, mimeFor(ext)); return; }
+
+      if (!ffmpegAvailable()) {
+        res.writeHead(415, { 'Content-Type': 'text/plain; charset=utf-8' });
+        res.end('Этот формат требует ffmpeg на TV, а он не найден: ' + FFMPEG_PATH);
+        return;
+      }
+      if (!info) { try { info = await probeFile(filePath); } catch (e) { info = null; } }
+
+      const plan = buildPlan(filePath, info, startSec, audioIndex, subIndex);
+      if (!plan.args) {
+        res.writeHead(415, { 'Content-Type': 'application/json; charset=utf-8' });
+        res.end(JSON.stringify({ error: plan.kind, vcodec: info ? info.vcodec : null }));
+        return;
+      }
+      runFfmpeg(req, res, plan.args, { kind: plan.kind, path: filePath });
+      return;
+    }
+
+    if (parsed.pathname === '/teststream') {
+      const kind = parsed.query.kind;
+      console.log('[teststream] kind=' + kind + ' range=' + (req.headers.range || '-'));
+      if (!ffmpegAvailable()) {
+        res.writeHead(415, { 'Content-Type': 'text/plain; charset=utf-8' });
+        res.end('ffmpeg не найден: ' + FFMPEG_PATH);
+        return;
+      }
+      if (kind === 'h264-frag') {
+        runFfmpeg(req, res, [
+          '-nostdin', '-hide_banner', ...TEST_SRC, '-t', '60',
+          '-c:v', 'libx264', '-preset', 'ultrafast', '-pix_fmt', 'yuv420p', '-g', '48',
+          '-c:a', 'aac', '-b:a', '128k', ...FRAG_FLAGS, 'pipe:1'
+        ], { kind: 'TEST h264-ts (тест-картинка 720p, MPEG-TS поток)' });
+        return;
+      }
+      if (kind === 'hevc10-frag') {
+        const testFile = '/tmp/usb/sda/sda2/VIDEO/Astérix & Obélix- Mission Cléopâtre (2002) UHD BDRip.4K.HDR.2160p.mkv';
+        const fallback = '/tmp/usb/sda/sda2/VIDEO';
+        let src = testFile;
+        try {
+          if (!fs.existsSync(testFile)) {
+            const files = fs.readdirSync(fallback).filter((f) => f.endsWith('.mkv'));
+            src = path.join(fallback, files[0]);
+          }
+        } catch (e) { /* используем основной */ }
+        runFfmpeg(req, res, [
+          '-nostdin', '-hide_banner',
+          '-t', '30',
+          '-i', src,
+          '-map', '0:0', '-map', '0:1', '-sn',
+          '-c:v', 'copy', '-c:a', 'aac', '-b:a', '256k',
+          '-avoid_negative_ts', 'make_zero',
+          ...FRAG_FLAGS, 'pipe:1'
+        ], { kind: 'TEST hevc-copy-ts (первые 30с реального HEVC MKV в TS)' });
+        return;
+      }
+      if (kind === 'h264-file') {
+        ensureTestFile((err) => {
+          if (err) { res.writeHead(500, { 'Content-Type': 'text/plain; charset=utf-8' }); res.end(String(err)); return; }
+          serveFileRange(req, res, TEST_FILE, 'video/mp4');
+        });
+        return;
+      }
+      res.writeHead(400); res.end('unknown kind');
+      return;
+    }
+
+    res.writeHead(404);
+    res.end('Not found');
+
+  } catch (e) {
+    console.error('[server] необработанная ошибка:', e);
+    if (!res.headersSent) { res.writeHead(500); res.end(e.message || 'Internal error'); }
+  }
 }).listen(PORT, '127.0.0.1', () => {
   console.log('MyPlayer standalone service listening on 127.0.0.1:' + PORT);
 });
@@ -701,3 +697,35 @@ server.on('error', (e) => {
   }
   process.exit(1);
 });
+
+// Graceful shutdown: убиваем ffmpeg при остановке сервиса
+process.on('SIGTERM', () => { killActiveFFmpeg(); process.exit(0); });
+process.on('SIGINT', () => { killActiveFFmpeg(); process.exit(0); });
+
+// ---------- мониторинг памяти ----------
+// Каждые 30 секунд проверяем состояние памяти.
+// Если свободной RAM меньше порога — убиваем ffmpeg заблаговременно,
+// чтобы система (webOS OOM killer) не убила всё приложение целиком.
+const LOW_MEM_MB = 50;       // порог: < 50 МБ свободно — убиваем ffmpeg
+const NODE_RSS_LIMIT_MB = 80; // порог: RSS Node.js > 80 МБ — форсим GC
+setInterval(() => {
+  const freeMB = Math.round(os.freemem() / 1048576);
+  const totalMB = Math.round(os.totalmem() / 1048576);
+  const mem = process.memoryUsage();
+  const rss = Math.round(mem.rss / 1048576);
+  const heap = Math.round(mem.heapUsed / 1048576);
+  console.log('[mem] free=' + freeMB + 'MB total=' + totalMB + 'MB node_rss=' + rss + 'MB heap=' + heap + 'MB');
+  if (freeMB < LOW_MEM_MB) {
+    console.warn('[mem] КРИТИЧНО: свободно ' + freeMB + 'МБ < ' + LOW_MEM_MB + 'МБ — останавливаем ffmpeg');
+    killActiveFFmpeg();
+  }
+  // Если Node.js сам раздулся — пробуем освободить память
+  if (rss > NODE_RSS_LIMIT_MB) {
+    console.warn('[mem] Node RSS=' + rss + 'MB > ' + NODE_RSS_LIMIT_MB + 'MB — форсим GC');
+    if (global.gc) {
+      global.gc();
+    }
+    // Убиваем ffmpeg если он работает — это основной потребитель буферов
+    killActiveFFmpeg();
+  }
+}, 30 * 1000).unref(); // .unref() — не мешаем process.exit()

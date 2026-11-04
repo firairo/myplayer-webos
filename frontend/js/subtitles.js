@@ -28,14 +28,17 @@ function srtToVtt(srtText) {
  * Загружает субтитры (.srt или .vtt) через сервис-стример и подключает их
  * к видео как blob-URL WebVTT track.
  */
+let _subtitleBlobUrl = null;
+
 function attachSubtitles(videoEl, filePath) {
   const isSrt = filePath.toLowerCase().endsWith('.srt');
   fetch(getStreamUrl(filePath))
     .then((r) => r.text())
     .then((text) => {
       const vtt = isSrt ? srtToVtt(text) : text;
+      if (_subtitleBlobUrl) { URL.revokeObjectURL(_subtitleBlobUrl); _subtitleBlobUrl = null; }
       const blob = new Blob([vtt], { type: 'text/vtt' });
-      const url = URL.createObjectURL(blob);
+      _subtitleBlobUrl = URL.createObjectURL(blob);
 
       Array.from(videoEl.querySelectorAll('track')).forEach((t) => t.remove());
 
@@ -43,10 +46,20 @@ function attachSubtitles(videoEl, filePath) {
       track.kind = 'subtitles';
       track.label = 'Субтитры';
       track.srclang = 'ru';
-      track.src = url;
+      track.src = _subtitleBlobUrl;
       track.default = true;
       videoEl.appendChild(track);
       videoEl.textTracks[0] && (videoEl.textTracks[0].mode = 'showing');
     })
     .catch((e) => console.warn('Не удалось загрузить субтитры:', e));
+}
+
+function clearSubtitles(videoEl) {
+  if (_subtitleBlobUrl) {
+    URL.revokeObjectURL(_subtitleBlobUrl);
+    _subtitleBlobUrl = null;
+  }
+  if (videoEl) {
+    Array.from(videoEl.querySelectorAll('track')).forEach((t) => t.remove());
+  }
 }

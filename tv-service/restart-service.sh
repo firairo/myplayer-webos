@@ -3,21 +3,16 @@
 # надёжно, одним вызовом, без хрупких ssh-однострочников.
 cd "$(dirname "$0")"
 
-# Загружаем переменные окружения из файла, если он существует
-if [ -f .env ]; then
-  . ./.env
-fi
-
 echo "--- Останавливаю старые копии ---"
-pkill -f 'node service.js' 2>/dev/null
+pkill -f 'node.*service.js' 2>/dev/null
 sleep 2
 
 echo "--- Запускаю ---"
-nohup node service.js </dev/null >/tmp/vlcwebos-service.log 2>&1 &
+nohup node --max-old-space-size=64 --expose-gc service.js </dev/null >/tmp/vlcwebos-service.log 2>&1 &
 sleep 2
 
 echo "--- PID ---"
-pgrep -f 'node service.js' || echo "НЕ ЗАПУЩЕН"
+pgrep -f 'node.*service.js' || echo "НЕ ЗАПУЩЕН"
 
 echo "--- Лог ---"
 cat /tmp/vlcwebos-service.log
