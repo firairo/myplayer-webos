@@ -47,6 +47,16 @@
       <div class="hint" style="margin-top:16px">Back — закрыть &nbsp;·&nbsp; OK — выбрать</div>
     </div>
 
+    <!-- Диалог продолжения просмотра -->
+    <div id="resume-dialog" class="track-dialog hidden">
+      <div class="track-dialog-title">Продолжить просмотр?</div>
+      <div id="resume-text" style="font-size:26px; margin-bottom:24px; color:#ddd;"></div>
+      <div class="track-list" id="resume-options">
+        <div class="track-item" id="resume-btn-continue" data-focusable="true" tabindex="-1">▶ Продолжить</div>
+        <div class="track-item" id="resume-btn-restart" data-focusable="true" tabindex="-1">↺ Начать сначала</div>
+      </div>
+    </div>
+
     <div id="controls" class="controls">
       <div class="progress-row">
         <span id="time-current">00:00</span>

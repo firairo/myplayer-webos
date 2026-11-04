@@ -43,7 +43,7 @@ const ROOTS = ['/tmp/usb'];
 
 const DIRECT_EXT = new Set(['.mp4', '.m4v', '.mov', '.webm']);
 const NATIVE_VIDEO_CODECS = new Set(['h264', 'hevc']);
-const NATIVE_AUDIO_CODECS = new Set(['aac', 'mp3']);
+const NATIVE_AUDIO_CODECS = new Set(['aac', 'mp3', 'ac3', 'eac3']);
 
 const TEST_FILE = '/tmp/vlcwebos-test-h264.mp4';
 
@@ -164,6 +164,7 @@ async function probeFile(filePath) {
     aIndex: aStream ? aStream.index : undefined,
     vcodec: vStream ? vStream.codec_name : null,
     acodec: aStream ? aStream.codec_name : null,
+    channels: aStream ? aStream.channels : 2,
     pixFmt: vStream ? vStream.pix_fmt : null,
     colorTransfer: vStream ? vStream.color_transfer : null,
     width: vStream ? vStream.width : null,
@@ -233,7 +234,9 @@ function buildPlan(filePath, info, startSec, audioIndex, subIndex) {
   }
 
   const aArgs = (!info || info.hasAudio !== false)
-    ? (info && NATIVE_AUDIO_CODECS.has(info.acodec) ? ['-c:a', 'copy'] : ['-c:a', 'aac', '-b:a', '192k', '-bufsize', '192k'])
+    ? (info && NATIVE_AUDIO_CODECS.has(info.acodec)
+        ? ['-c:a', 'copy']
+        : ['-c:a', 'aac', '-b:a', '256k', '-ac', Math.min(6, (info && info.channels) || 2)])
     : ['-an'];
 
   // Ограничиваем скорость отдачи ffmpeg:

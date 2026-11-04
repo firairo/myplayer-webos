@@ -81,11 +81,13 @@ const Player = (() => {
   }
 
   /** Спрашиваем /probe и решаем: direct или ремукс/транскод. */
-  function playSmart(filePathOrUrl, label, subtitlePath) {
+  function playSmart(filePathOrUrl, label, subtitlePath, startAtSec) {
     lastProbe = null;
     lastProbeError = null;
     currentPath = filePathOrUrl;
     const isHttp = /^https?:\/\//i.test(filePathOrUrl);
+    const startOffset = typeof startAtSec === 'number' && startAtSec > 0 ? startAtSec : 0;
+
     fetch(getProbeUrl(filePathOrUrl))
       .then((r) => r.json())
       .then((info) => {
@@ -96,18 +98,28 @@ const Player = (() => {
           return;
         }
         if (info.direct) {
-          playDirect(getStreamUrl(filePathOrUrl), label, subtitlePath, 'direct');
+          if (startOffset > 0) {
+            playDirectWithOffset(getStreamUrl(filePathOrUrl), label, startOffset);
+          } else {
+            playDirect(getStreamUrl(filePathOrUrl), label, subtitlePath, 'direct');
+          }
         } else {
-          playTranscoded(filePathOrUrl, label, subtitlePath, info.duration, 0);
+          playTranscoded(filePathOrUrl, label, subtitlePath, info.duration, startOffset);
         }
       })
       .catch((e) => {
         lastProbeError = String(e && e.message ? e.message : e);
-        playDirect(isHttp ? filePathOrUrl : getStreamUrl(filePathOrUrl), label, subtitlePath, 'direct');
+        const url = isHttp ? filePathOrUrl : getStreamUrl(filePathOrUrl);
+        if (startOffset > 0) {
+          playDirectWithOffset(url, label, startOffset);
+        } else {
+          playDirect(url, label, subtitlePath, 'direct');
+        }
       });
   }
 
   function stop() {
+    savePlaybackPosition(true);
     stopPositionPoller();
     stopMemPoller();
     if (typeof clearSubtitles === 'function') clearSubtitles(video);
@@ -126,6 +138,42 @@ const Player = (() => {
   }
 
   let lastKnownTime = 0;  // последняя известная позиция для transcode
+  let lastSavedPosition = 0;
+
+  function savePlaybackPosition(force) {
+    if (!currentPath || mode === 'idle') return;
+    const cur = displayedTime();
+    const dur = displayedDuration();
+    if (cur <= 0) return;
+
+    const now = Date.now();
+    if (!force && (now - lastSavedPosition < 5000)) return;
+    lastSavedPosition = now;
+
+    try {
+      const storageKey = 'pos_' + encodeURIComponent(currentPath);
+      // Если просмотрено более 95% фильма — считаем досмотренным и сбрасываем
+      if (dur > 0 && cur / dur > 0.95) {
+        localStorage.removeItem(storageKey);
+      } else if (cur > 15) {
+        localStorage.setItem(storageKey, JSON.stringify({ time: cur, dur: dur, at: Date.now() }));
+      }
+    } catch (e) {}
+  }
+
+  function getSavedPosition(filePath) {
+    if (!filePath) return null;
+    try {
+      const storageKey = 'pos_' + encodeURIComponent(filePath);
+      const data = localStorage.getItem(storageKey);
+      if (!data) return null;
+      const parsed = JSON.parse(data);
+      if (parsed && typeof parsed.time === 'number' && parsed.time > 15) {
+        return parsed;
+      }
+    } catch (e) {}
+    return null;
+  }
 
   // Единый обработчик timeupdate: обновляет lastKnownTime и UI прогресс-бара
   video.addEventListener('timeupdate', () => {
@@ -138,6 +186,7 @@ const Player = (() => {
     timeCurrent.textContent = fmt(cur);
     timeDuration.textContent = fmt(dur);
     if (dur) seek.value = String((cur / dur) * 1000);
+    savePlaybackPosition(false);
   });
 
   function displayedTime() {
@@ -333,5 +382,6 @@ const Player = (() => {
 
   return { playSmart, playDirect, playTranscoded, playTest, playDirectWithOffset, setTranscodeState, stop,
            togglePlay, seekBy, seekTo, displayedTime, toggleSubtitles, getState, video,
+           getSavedPosition, fmt,
            get currentLabel() { return currentLabel; } };
 })();

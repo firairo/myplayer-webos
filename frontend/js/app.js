@@ -124,9 +124,15 @@ function renderEntries(entries) {
         currentFilePath = entry.path;
         currentAudioIndex = null;
         currentSubIndex = null;
-        showScreen('player');
-        fetch(getKillUrl()).catch(() => {});
-        Player.playSmart(entry.path, entry.name, subtitlePath);
+
+        const saved = Player.getSavedPosition(entry.path);
+        if (saved && saved.time > 20) {
+          showResumeDialog(entry.path, entry.name, subtitlePath, saved.time);
+        } else {
+          showScreen('player');
+          fetch(getKillUrl()).catch(() => {});
+          Player.playSmart(entry.path, entry.name, subtitlePath, 0);
+        }
       }
     }
   });
@@ -248,6 +254,37 @@ function closeTrackDialog() {
   Remote.refresh(document.getElementById('screen-player'));
 }
 
+// ---------- Диалог продолжения просмотра ----------
+function showResumeDialog(filePath, label, subtitlePath, savedSec) {
+  const dialog = document.getElementById('resume-dialog');
+  const text = document.getElementById('resume-text');
+  const btnContinue = document.getElementById('resume-btn-continue');
+  const btnRestart = document.getElementById('resume-btn-restart');
+
+  text.textContent = 'Ранее вы остановились на ' + Player.fmt(savedSec) + '. Продолжить просмотр?';
+  showScreen('player');
+  dialog.classList.remove('hidden');
+
+  btnContinue.onclick = () => {
+    closeResumeDialog();
+    fetch(getKillUrl()).catch(() => {});
+    Player.playSmart(filePath, label, subtitlePath, savedSec);
+  };
+
+  btnRestart.onclick = () => {
+    closeResumeDialog();
+    fetch(getKillUrl()).catch(() => {});
+    Player.playSmart(filePath, label, subtitlePath, 0);
+  };
+
+  Remote.refresh(dialog);
+}
+
+function closeResumeDialog() {
+  document.getElementById('resume-dialog').classList.add('hidden');
+  Remote.refresh(document.getElementById('screen-player'));
+}
+
 /** Перезапускаем текущий файл с выбранными дорожками. */
 function replayWithTracks() {
   if (!currentFilePath) return;
@@ -337,6 +374,11 @@ function closePlayer() {
 document.addEventListener('app:back', () => {
   if (!document.getElementById('track-dialog').classList.contains('hidden')) {
     closeTrackDialog();
+    return;
+  }
+  if (!document.getElementById('resume-dialog').classList.contains('hidden')) {
+    closeResumeDialog();
+    closePlayer();
     return;
   }
   if (screens.player.classList.contains('active')) {
