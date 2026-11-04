@@ -128,6 +128,42 @@ function sendJson(res, code, obj) {
   res.end(JSON.stringify(obj));
 }
 
+// Очистка системной памяти при старте / по запросу:
+// 1. Закрываем тяжелые фоновые приложения (YouTube, браузер и т.д.) через официальный Luna API
+// 2. Сбрасываем кэш файловой системы Linux (/proc/sys/vm/drop_caches)
+// 3. Вызываем сборщик мусора V8
+function cleanupSystemMemory() {
+  const appsToClose = [
+    'youtube.leanback.v4',
+    'com.webos.app.browser',
+    'com.netflix.ninja',
+    'amazon',
+    'ivi'
+  ];
+
+  for (const appId of appsToClose) {
+    try {
+      execFile('luna-send', [
+        '-n', '1',
+        'luna://com.webos.applicationManager/closeByAppId',
+        JSON.stringify({ id: appId })
+      ], () => {});
+    } catch (_) {}
+  }
+
+  // Сброс дискового кэша страниц
+  try {
+    fs.writeFileSync('/proc/sys/vm/drop_caches', '3');
+  } catch (_) {}
+
+  // Принудительный GC
+  if (global.gc) {
+    try { global.gc(); } catch (_) {}
+  }
+
+  console.log('[cleanup] Память очищена, фоновые приложения закрыты');
+}
+
 // ---------- ffprobe (async — не блокирует event loop) ----------
 async function probeFile(filePath) {
   const { stdout: raw } = await execFileAsync(FFPROBE_PATH, [
@@ -465,6 +501,12 @@ const server = http.createServer(async (req, res) => {
       return;
     }
 
+    if (parsed.pathname === '/cleanup') {
+      cleanupSystemMemory();
+      sendJson(res, 200, { ok: true, freeMB: Math.round(os.freemem() / 1048576) });
+      return;
+    }
+
     if (parsed.pathname === '/position') {
       const f = debugState.ffmpeg;
       sendJson(res, 200, {
@@ -766,6 +808,7 @@ const server = http.createServer(async (req, res) => {
   }
 }).listen(PORT, '127.0.0.1', () => {
   console.log('MyPlayer standalone service listening on 127.0.0.1:' + PORT);
+  cleanupSystemMemory();
 });
 
 server.on('error', (e) => {

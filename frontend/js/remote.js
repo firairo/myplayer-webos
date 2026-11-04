@@ -16,10 +16,13 @@ const Remote = (() => {
     if (!root) {
       const resumeDialog = document.getElementById('resume-dialog');
       const trackDialog = document.getElementById('track-dialog');
+      const changelogDialog = document.getElementById('changelog-dialog');
       if (resumeDialog && !resumeDialog.classList.contains('hidden')) {
         root = resumeDialog;
       } else if (trackDialog && !trackDialog.classList.contains('hidden')) {
         root = trackDialog;
+      } else if (changelogDialog && !changelogDialog.classList.contains('hidden')) {
+        root = changelogDialog;
       } else {
         root = document.querySelector('.screen.active') || document.body;
       }
@@ -33,7 +36,10 @@ const Remote = (() => {
   function applyFocus() {
     focusables.forEach((el, i) => el.classList.toggle('focused', i === currentIndex));
     const el = focusables[currentIndex];
-    if (el) el.focus && el.focus();
+    if (el) {
+      if (el.focus) el.focus();
+      if (el.scrollIntoView) el.scrollIntoView({ block: 'nearest' });
+    }
   }
 
   function move(delta) {
@@ -53,7 +59,9 @@ const Remote = (() => {
     const activeIsInput = document.activeElement && document.activeElement.tagName === 'INPUT';
     const trackOpen = !document.getElementById('track-dialog').classList.contains('hidden');
     const resumeOpen = !document.getElementById('resume-dialog').classList.contains('hidden');
-    const dialogOpen = trackOpen || resumeOpen;
+    const changelogDialog = document.getElementById('changelog-dialog');
+    const changelogOpen = changelogDialog && !changelogDialog.classList.contains('hidden');
+    const dialogOpen = trackOpen || resumeOpen || changelogOpen;
 
     switch (e.keyCode) {
       case 38: // Up
@@ -84,10 +92,7 @@ const Remote = (() => {
         break;
       case 13: // Enter/OK
         if (!activeIsInput) {
-          const trackOpen = !document.getElementById('track-dialog').classList.contains('hidden');
-          const resumeOpen = !document.getElementById('resume-dialog').classList.contains('hidden');
-
-          if (trackOpen || resumeOpen) {
+          if (trackOpen || resumeOpen || changelogOpen) {
             activateCurrent();
           } else if (document.getElementById('screen-player').classList.contains('active')) {
             document.dispatchEvent(new CustomEvent('app:playpause'));

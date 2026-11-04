@@ -12,6 +12,8 @@ const TESTS = {
 };
 
 let pathStack = []; // стек пройденных папок для файлового браузера
+let currentBrowseDir = null; // текущая открытая папка в браузере
+let lastScreenBeforePlayer = 'home'; // экран, с которого запустили плеер
 let currentFilePath = null;   // путь к текущему файлу (для выбора дорожки)
 let currentAudioIndex = null; // выбранная аудио-дорожка (индекс потока)
 let currentSubIndex = null;   // выбранные субтитры (индекс потока), null = нет
@@ -22,7 +24,10 @@ function showScreen(name) {
   Object.values(screens).forEach((s) => s.classList.remove('active'));
   screens[name].classList.add('active');
   document.documentElement.classList.toggle('playing', name === 'player');
-  if (name === 'player') { showControls(); }
+  if (name === 'player') {
+    hideGlassImmediate();
+    showControls();
+  }
   Remote.refresh(screens[name]);
 }
 
@@ -37,9 +42,13 @@ document.getElementById('main-menu').addEventListener('click', (e) => {
     document.getElementById('url-input').focus();
   } else if (btn.dataset.action === 'open-browser') {
     pathStack = [];
+    currentBrowseDir = null;
     openBrowser(null);
+  } else if (btn.dataset.action === 'open-changelog') {
+    openChangelogDialog();
   } else if (TESTS[btn.dataset.action]) {
     const t = TESTS[btn.dataset.action];
+    lastScreenBeforePlayer = 'home';
     showScreen('player');
     Player.playTest(t.kind, t.label);
   }
@@ -51,6 +60,7 @@ document.getElementById('url-form').addEventListener('click', (e) => {
   if (btn.dataset.action === 'play-url') {
     const url = document.getElementById('url-input').value.trim();
     if (url) {
+      lastScreenBeforePlayer = 'home';
       showScreen('player');
       Player.playSmart(url, url, null);
     }
@@ -62,20 +72,21 @@ document.getElementById('url-form').addEventListener('click', (e) => {
 });
 
 // ---------- Файловый браузер ----------
-function openBrowser(dirPath) {
+function openBrowser(dirPath, focusPath) {
+  currentBrowseDir = dirPath || null;
   showScreen('browser');
   document.getElementById('breadcrumb').textContent = dirPath || 'USB-накопитель';
   const list = document.getElementById('file-list');
   list.innerHTML = '<div class="file-item">Загрузка...</div>';
 
   listDir(dirPath, (data) => {
-    renderEntries(data.entries || []);
+    renderEntries(data.entries || [], focusPath);
   }, (err) => {
     list.innerHTML = '<div class="file-item">Ошибка: ' + (err.errorText || 'сервис недоступен') + '</div>';
   });
 }
 
-function renderEntries(entries) {
+function renderEntries(entries, focusPath) {
   const list = document.getElementById('file-list');
   // Убираем старый делегированный listener перед перерисовкой
   list.replaceWith(list.cloneNode(false));
@@ -91,6 +102,12 @@ function renderEntries(entries) {
   // Индекс для быстрого поиска по data-index без closure на весь entries
   const entryMap = {};
 
+  let targetIndex = -1;
+  if (focusPath) {
+    const targetName = focusPath.split('/').filter(Boolean).pop();
+    targetIndex = entries.findIndex((e) => e.path === focusPath || e.name === focusPath || (targetName && e.name === targetName));
+  }
+
   entries.forEach((entry, idx) => {
     const el = document.createElement('div');
     el.dataset.focusable = 'true';
@@ -101,6 +118,10 @@ function renderEntries(entries) {
     const isSub = !entry.isDir && /\.(srt|vtt)$/i.test(entry.name);
     const isAudio = !entry.isDir && /\.(mp3|flac|wav|ogg|oga|opus|m4a|wma|aac|ape|alac|aiff?)$/i.test(entry.name);
     el.classList.add('file-item', entry.isDir ? 'is-dir' : (isSub ? 'is-sub' : (isAudio ? 'is-audio' : 'is-video')));
+
+    if (idx === targetIndex) {
+      el.classList.add('focused');
+    }
 
     entryMap[idx] = entry;
     fragment.appendChild(el);
@@ -114,12 +135,17 @@ function renderEntries(entries) {
     if (!el) return;
     const entry = entryMap[el.dataset.entryIndex];
     if (!entry) return;
+
+    newList.querySelectorAll('.focused').forEach((n) => n.classList.remove('focused'));
+    el.classList.add('focused');
+
     if (entry.isDir) {
-      pathStack.push(entry.path);
+      pathStack.push(currentBrowseDir);
       openBrowser(entry.path);
     } else {
       const isSub = /\.(srt|vtt)$/i.test(entry.name);
       if (!isSub) {
+        lastScreenBeforePlayer = 'browser';
         const subtitlePath = findMatchingSubtitle(entries, entry);
         currentFilePath = entry.path;
         currentAudioIndex = null;
@@ -138,6 +164,12 @@ function renderEntries(entries) {
   });
 
   Remote.refresh(screens.browser);
+  if (targetIndex >= 0) {
+    const focusedEl = newList.querySelector('.focused');
+    if (focusedEl && focusedEl.scrollIntoView) {
+      focusedEl.scrollIntoView({ block: 'center' });
+    }
+  }
 }
 
 function findMatchingSubtitle(entries, videoEntry) {
@@ -154,7 +186,10 @@ let hideTimer = null;
 function isAnyDialogOpen() {
   const resume = document.getElementById('resume-dialog');
   const track = document.getElementById('track-dialog');
-  return (resume && !resume.classList.contains('hidden')) || (track && !track.classList.contains('hidden'));
+  const changelog = document.getElementById('changelog-dialog');
+  return (resume && !resume.classList.contains('hidden')) ||
+         (track && !track.classList.contains('hidden')) ||
+         (changelog && !changelog.classList.contains('hidden'));
 }
 
 function showControls() {
@@ -177,10 +212,71 @@ function resetHideTimer() {
   }
 }
 
+// ---------- Индикатор Пауза / Плей (Жидкое стекло) ----------
+let glassFadeTimer = null;
+let isPausedOverlayActive = false;
+
+function showGlassPause() {
+  const overlay = document.getElementById('play-pause-overlay');
+  const iconPause = document.getElementById('glass-icon-pause');
+  const iconPlay = document.getElementById('glass-icon-play');
+  if (!overlay || !iconPause || !iconPlay) return;
+
+  clearTimeout(glassFadeTimer);
+  isPausedOverlayActive = true;
+  iconPlay.classList.add('hidden');
+  iconPause.classList.remove('hidden');
+  overlay.classList.remove('hidden', 'fade-out');
+}
+
+function showGlassPlayAndFade() {
+  const overlay = document.getElementById('play-pause-overlay');
+  const iconPause = document.getElementById('glass-icon-pause');
+  const iconPlay = document.getElementById('glass-icon-play');
+  if (!overlay || !iconPause || !iconPlay) return;
+  if (!isPausedOverlayActive) return; // показываем и скрываем плей только после паузы
+  isPausedOverlayActive = false;
+
+  clearTimeout(glassFadeTimer);
+  iconPause.classList.add('hidden');
+  iconPlay.classList.remove('hidden');
+  overlay.classList.remove('hidden', 'fade-out');
+
+  // Даём увидеть смену иконки на Play (~280мс), затем плавно растворяем
+  glassFadeTimer = setTimeout(() => {
+    overlay.classList.add('fade-out');
+    glassFadeTimer = setTimeout(() => {
+      overlay.classList.add('hidden');
+      overlay.classList.remove('fade-out');
+    }, 420);
+  }, 280);
+}
+
+function hideGlassImmediate() {
+  const overlay = document.getElementById('play-pause-overlay');
+  isPausedOverlayActive = false;
+  clearTimeout(glassFadeTimer);
+  if (overlay) {
+    overlay.classList.add('hidden');
+    overlay.classList.remove('fade-out');
+  }
+}
+
 // Показываем оверлей при любой активности
 document.addEventListener('keydown', resetHideTimer);
-Player.video.addEventListener('pause', showControls);
-Player.video.addEventListener('play', resetHideTimer);
+Player.video.addEventListener('pause', () => {
+  if (!screens.player.classList.contains('active')) return;
+  if (isAnyDialogOpen()) return;
+  if (Player.getState && Player.getState().mode === 'idle') return;
+  showControls();
+  showGlassPause();
+});
+Player.video.addEventListener('play', () => {
+  if (!screens.player.classList.contains('active')) return;
+  if (isAnyDialogOpen()) return;
+  resetHideTimer();
+  showGlassPlayAndFade();
+});
 
 document.getElementById('controls').addEventListener('click', (e) => {
   const btn = e.target.closest('[data-action]');
@@ -295,6 +391,24 @@ function closeResumeDialog() {
   Remote.refresh(document.getElementById('screen-player'));
 }
 
+// ---------- Диалог Changelog ----------
+function openChangelogDialog() {
+  const dialog = document.getElementById('changelog-dialog');
+  dialog.classList.remove('hidden');
+  Remote.refresh(dialog);
+}
+
+function closeChangelogDialog() {
+  const dialog = document.getElementById('changelog-dialog');
+  dialog.classList.add('hidden');
+  Remote.refresh(document.getElementById('screen-home'));
+}
+
+document.getElementById('changelog-dialog').addEventListener('click', (e) => {
+  const btn = e.target.closest('[data-action="close-changelog"]');
+  if (btn) closeChangelogDialog();
+});
+
 /** Перезапускаем текущий файл с выбранными дорожками. */
 function replayWithTracks() {
   if (!currentFilePath) return;
@@ -367,21 +481,23 @@ function loadAndAttachSubtitles(filePath, subIndex) {
 }
 
 function closePlayer() {
+  hideGlassImmediate();
   if (_inlineSubBlobUrl) {
     URL.revokeObjectURL(_inlineSubBlobUrl);
     _inlineSubBlobUrl = null;
   }
   fetch(getKillUrl()).catch(() => {});
   Player.stop();
-  if (pathStack.length) {
-    showScreen('browser');
-  } else {
-    showScreen('home');
-  }
+  showScreen(lastScreenBeforePlayer || 'home');
 }
 
 // ---------- Глобальные события пульта ----------
 document.addEventListener('app:back', () => {
+  const changelog = document.getElementById('changelog-dialog');
+  if (changelog && !changelog.classList.contains('hidden')) {
+    closeChangelogDialog();
+    return;
+  }
   if (!document.getElementById('track-dialog').classList.contains('hidden')) {
     closeTrackDialog();
     return;
@@ -394,9 +510,10 @@ document.addEventListener('app:back', () => {
   if (screens.player.classList.contains('active')) {
     closePlayer();
   } else if (screens.browser.classList.contains('active')) {
-    pathStack.pop();
-    if (pathStack.length) {
-      openBrowser(pathStack[pathStack.length - 1]);
+    if (pathStack.length > 0) {
+      const prevDir = pathStack.pop();
+      const exitedPath = currentBrowseDir;
+      openBrowser(prevDir, exitedPath);
     } else {
       showScreen('home');
     }
@@ -416,4 +533,5 @@ document.addEventListener('app:seek', (e) => {
 });
 
 // ---------- Старт ----------
+triggerCleanup();
 showScreen('home');

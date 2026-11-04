@@ -9,7 +9,7 @@ html, body {
   overflow: hidden;
 }
 
-.screen { display: none; width: 100%; height: 100%; padding: 60px; }
+.screen { display: none; width: 100%; height: 100%; padding: 60px; position: relative; }
 .screen.active { display: block; }
 
 .logo {
@@ -142,3 +142,168 @@ html.playing #video {
 }
 .track-item.focused { border-color: #ff8c00; background: #2a2a33; }
 .track-item.active-track { color: #ff8c00; }
+
+.version-tag {
+  position: absolute;
+  right: 50px;
+  bottom: 35px;
+  font-size: 24px;
+  color: #777;
+  font-family: monospace;
+  letter-spacing: 1px;
+}
+
+.changelog-modal {
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  transform: translate(-50%, -50%);
+  width: 1200px;
+  max-height: 900px;
+  background: #13131a;
+  border: 3px solid #ff8c00;
+  border-radius: 16px;
+  padding: 36px 44px;
+  z-index: 50;
+  box-shadow: 0 0 60px rgba(0, 0, 0, 0.95);
+  display: flex;
+  flex-direction: column;
+}
+.changelog-modal.hidden { display: none; }
+
+.changelog-header {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  margin-bottom: 20px;
+  border-bottom: 2px solid #282833;
+  padding-bottom: 16px;
+}
+.changelog-ver {
+  font-size: 22px;
+  color: #ff8c00;
+  font-family: monospace;
+}
+
+.changelog-scroll {
+  overflow-y: auto;
+  max-height: 600px;
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+  padding-right: 12px;
+  margin-bottom: 20px;
+}
+
+.changelog-card {
+  background: #1a1a22;
+  border: 3px solid transparent;
+  border-radius: 12px;
+  padding: 20px 24px;
+}
+.changelog-card.focused {
+  border-color: #ff8c00;
+  background: #232330;
+}
+
+.changelog-card-header {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  margin-bottom: 12px;
+}
+.changelog-card-title {
+  font-size: 28px;
+  font-weight: bold;
+  color: #ff8c00;
+}
+.changelog-card-date {
+  font-size: 20px;
+  color: #888;
+}
+
+.changelog-list {
+  margin: 0;
+  padding-left: 28px;
+  font-size: 22px;
+  line-height: 1.5;
+  color: #ccc;
+}
+.changelog-list li {
+  margin-bottom: 8px;
+}
+.changelog-list li strong {
+  color: #eee;
+}
+
+.changelog-footer {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  border-top: 2px solid #282833;
+  padding-top: 16px;
+}
+
+/* ---------- Индикатор Пауза / Плей (Жидкое стекло) ---------- */
+.glass-play-pause {
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  transform: translate(-50%, -50%) scale(1);
+  width: 150px;
+  height: 150px;
+  border-radius: 50%;
+  background: radial-gradient(circle at 35% 30%, rgba(255, 255, 255, 0.28), rgba(255, 255, 255, 0.08) 70%, rgba(255, 255, 255, 0.02) 100%);
+  backdrop-filter: blur(18px) saturate(180%);
+  -webkit-backdrop-filter: blur(18px) saturate(180%);
+  border: 2.5px solid rgba(255, 255, 255, 0.45);
+  box-shadow: 0 25px 55px rgba(0, 0, 0, 0.65),
+              inset 0 2px 4px rgba(255, 255, 255, 0.5),
+              inset 0 -2px 6px rgba(0, 0, 0, 0.35),
+              0 0 35px rgba(255, 255, 255, 0.15);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  pointer-events: none;
+  z-index: 15;
+  opacity: 1;
+  transition: opacity 0.28s cubic-bezier(0.18, 0.89, 0.32, 1.28),
+              transform 0.28s cubic-bezier(0.18, 0.89, 0.32, 1.28);
+}
+
+.glass-play-pause::before {
+  content: "";
+  position: absolute;
+  top: 4px;
+  left: 14px;
+  right: 14px;
+  height: 48%;
+  border-radius: 75px 75px 0 0;
+  background: linear-gradient(to bottom, rgba(255, 255, 255, 0.48), rgba(255, 255, 255, 0.02));
+  pointer-events: none;
+}
+
+.glass-play-pause.hidden {
+  opacity: 0;
+  transform: translate(-50%, -50%) scale(0.7);
+  pointer-events: none;
+}
+
+.glass-play-pause.fade-out {
+  opacity: 0;
+  transform: translate(-50%, -50%) scale(1.25);
+  transition: opacity 0.4s ease-out, transform 0.4s ease-out;
+}
+
+.glass-svg {
+  width: 60px;
+  height: 60px;
+  filter: drop-shadow(0 4px 8px rgba(0, 0, 0, 0.65));
+  position: relative;
+  z-index: 2;
+  transition: transform 0.2s ease, opacity 0.2s ease;
+}
+
+.glass-svg.hidden {
+  display: none;
+}

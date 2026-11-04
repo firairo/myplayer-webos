@@ -19,12 +19,69 @@
       <button class="menu-item small" data-focusable data-action="test-h264-frag">Тест A: H.264, потоком (fMP4)</button>
       <button class="menu-item small" data-focusable data-action="test-h264-file">Тест B: H.264, обычный MP4-файл</button>
       <button class="menu-item small" data-focusable data-action="test-hevc-frag">Тест C: HEVC 10-бит, потоком (fMP4)</button>
+
+      <button class="menu-item small" data-focusable data-action="open-changelog">📋 Changelog (История изменений)</button>
     </div>
 
     <div id="url-form" class="url-form hidden">
       <input type="text" id="url-input" data-focusable placeholder="https://... или .m3u8" />
       <button class="menu-item" id="url-play-btn" data-focusable data-action="play-url">Воспроизвести</button>
       <button class="menu-item" data-focusable data-action="cancel-url">Отмена</button>
+    </div>
+
+    <!-- Версия приложения в правом нижнем углу -->
+    <div class="version-tag">v1.2.0</div>
+
+    <!-- Диалог Changelog (История изменений) -->
+    <div id="changelog-dialog" class="changelog-modal hidden">
+      <div class="changelog-header">
+        <div class="track-dialog-title" style="margin-bottom:0">📋 История изменений (Changelog)</div>
+        <div class="changelog-ver">MyPlayer v1.2.0</div>
+      </div>
+      <div class="changelog-scroll" id="changelog-scroll">
+        <div class="changelog-card" data-focusable>
+          <div class="changelog-card-header">
+            <span class="changelog-card-title">v1.2.0</span>
+            <span class="changelog-card-date">04.11.2026</span>
+          </div>
+          <ul class="changelog-list">
+            <li><strong>Навигация по папкам:</strong> при возврате назад (кнопка Back) сохраняется фокус на покинутой папке и позиция прокрутки списка (список не сбрасывается в начало).</li>
+            <li><strong>Очистка памяти:</strong> автозакрытие тяжелых фоновых приложений (YouTube, браузер и др.) и сброс кэша Linux (drop_caches) при запуске.</li>
+            <li><strong>Блокировка телеметрии:</strong> системные правила в init.d для отключения сбора данных LG и сервисов слежения.</li>
+            <li><strong>Интерфейс:</strong> отображение версии и диалог Changelog на главном экране.</li>
+          </ul>
+        </div>
+
+        <div class="changelog-card" data-focusable>
+          <div class="changelog-card-header">
+            <span class="changelog-card-title">v1.1.0</span>
+            <span class="changelog-card-date">04.11.2026</span>
+          </div>
+          <ul class="changelog-list">
+            <li><strong>Возобновление просмотра:</strong> автосохранение позиции каждые 5 секунд, диалог продолжения или перезапуска.</li>
+            <li><strong>Управление с пульта:</strong> ускоренная перемотка стрелками Влево/Вправо (±10с), изоляция фокуса в модальных окнах.</li>
+            <li><strong>Плавный таймер:</strong> устранено дёргание и скачки секунд в плеере.</li>
+            <li><strong>Ограничение памяти &lt; 100 МБ:</strong> троттлинг чтения ffmpeg (-readrate 1.3), копирование AC3/EAC3 без перекодирования, устранение вылетов через 30 минут.</li>
+          </ul>
+        </div>
+
+        <div class="changelog-card" data-focusable>
+          <div class="changelog-card-header">
+            <span class="changelog-card-title">v1.0.0</span>
+            <span class="changelog-card-date">28.09.2026</span>
+          </div>
+          <ul class="changelog-list">
+            <li><strong>Аппаратное воспроизведение:</strong> локальный сервер ffmpeg на ТВ для remux и прямого потокового воспроизведения fMP4.</li>
+            <li><strong>Файловый браузер:</strong> просмотр и запуск видеофайлов с подключенных USB-накопителей.</li>
+            <li><strong>Аудио и субтитры:</strong> выбор звуковых дорожек и поддержка внешних/встроенных субтитров.</li>
+            <li><strong>Сетевые потоки:</strong> воспроизведение по URL и поддержка HLS.</li>
+          </ul>
+        </div>
+      </div>
+      <div class="changelog-footer">
+        <button class="ctl-btn" id="changelog-close-btn" data-focusable data-action="close-changelog">✕ Закрыть</button>
+        <div class="hint" style="margin:0; align-self:center;">Стрелки Вверх/Вниз — прокрутка &nbsp;·&nbsp; Back / OK — закрыть</div>
+      </div>
     </div>
   </div>
 
@@ -39,6 +96,17 @@
   <div id="screen-player" class="screen">
     <video id="video" preload="auto"></video>
     <div id="debug" class="debug"></div>
+
+    <!-- Индикатор Пауза / Плей (жидкое стекло) -->
+    <div id="play-pause-overlay" class="glass-play-pause hidden">
+      <svg id="glass-icon-pause" class="glass-svg" viewBox="0 0 48 48">
+        <rect x="13" y="10" width="7" height="28" rx="3.5" fill="#ffffff" />
+        <rect x="28" y="10" width="7" height="28" rx="3.5" fill="#ffffff" />
+      </svg>
+      <svg id="glass-icon-play" class="glass-svg hidden" viewBox="0 0 48 48">
+        <path d="M17 11C17 9.5 18.7 8.5 20 9.3L37.5 21.3C38.8 22.1 38.8 23.9 37.5 24.7L20 36.7C18.7 37.5 17 36.5 17 35V11Z" fill="#ffffff" />
+      </svg>
+    </div>
 
     <!-- Диалог выбора дорожки / субтитров -->
     <div id="track-dialog" class="track-dialog hidden">
