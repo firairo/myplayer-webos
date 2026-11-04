@@ -309,9 +309,13 @@ function replayWithTracks() {
           if (info.direct) {
             Player.playDirect(streamUrl, label, null, 'direct');
           } else {
-            Player.video.src = streamUrl;
+            // Переключаем дорожку через HLS-плейлист
+            const hlsUrl = getHlsUrl(savedPath, savedAudio);
+            Player.video.src = hlsUrl;
+            Player.video.addEventListener('loadedmetadata', () => {
+              if (savedTime > 2) Player.video.currentTime = savedTime;
+            }, { once: true });
             Player.video.play().catch(() => {});
-            Player.setTranscodeState(savedPath, label, info.duration || 0, savedTime);
           }
         })
         .catch(() => {

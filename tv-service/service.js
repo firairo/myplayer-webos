@@ -590,6 +590,82 @@ const server = http.createServer(async (req, res) => {
       return;
     }
 
+    if (parsed.pathname === '/hls/playlist.m3u8') {
+      if (!filePath) { res.writeHead(400); res.end('Missing path'); return; }
+      if (!isPathAllowed(filePath)) { res.writeHead(403); res.end('Path not allowed'); return; }
+      try {
+        const info = await probeFile(filePath);
+        const duration = info.duration || 0;
+        const segmentDur = 6.0;
+        const totalSegments = Math.ceil(duration / segmentDur) || 1;
+        const aid = parsed.query.aid !== undefined ? '&aid=' + parsed.query.aid : '';
+
+        let m3u8 = '#EXTM3U\n#EXT-X-VERSION:3\n#EXT-X-TARGETDURATION:' + Math.ceil(segmentDur) + '\n#EXT-X-MEDIA-SEQUENCE:0\n#EXT-X-PLAYLIST-TYPE:VOD\n';
+        for (let i = 0; i < totalSegments; i++) {
+          const segStart = (i * segmentDur).toFixed(2);
+          const thisDur = (i === totalSegments - 1 && duration > 0) ? (duration - (i * segmentDur)).toFixed(2) : segmentDur.toFixed(2);
+          m3u8 += '#EXTINF:' + thisDur + ',\n';
+          m3u8 += '/hls/segment.ts?path=' + encodeURIComponent(filePath) + '&start=' + segStart + '&dur=' + segmentDur + aid + '\n';
+        }
+        m3u8 += '#EXT-X-ENDLIST\n';
+
+        res.writeHead(200, {
+          'Content-Type': 'application/vnd.apple.mpegurl',
+          'Cache-Control': 'no-cache, no-store, must-revalidate'
+        });
+        res.end(m3u8);
+      } catch (err) {
+        console.error('[hls/playlist] error:', err);
+        res.writeHead(500); res.end(err.message);
+      }
+      return;
+    }
+
+    if (parsed.pathname === '/hls/segment.ts') {
+      if (!filePath) { res.writeHead(400); res.end('Missing path'); return; }
+      if (!isPathAllowed(filePath)) { res.writeHead(403); res.end('Path not allowed'); return; }
+
+      const startSec = parseFloat(parsed.query.start || '0') || 0;
+      const durSec = parseFloat(parsed.query.dur || '6') || 6;
+      const audioIndex = parsed.query.aid !== undefined ? parseInt(parsed.query.aid, 10) : null;
+
+      let info = null;
+      try { info = await probeFile(filePath); } catch (_) {}
+
+      // Для сегментов HLS нарезаем быстро: -ss ДО -i для мгновенного seek
+      const aArgs = (!info || info.hasAudio !== false)
+        ? (info && NATIVE_AUDIO_CODECS.has(info.acodec)
+            ? ['-c:a', 'copy']
+            : ['-c:a', 'aac', '-b:a', '256k'])
+        : ['-an'];
+
+      const segmentArgs = [
+        '-nostdin', '-hide_banner',
+        '-ss', String(startSec),
+        '-i', filePath,
+        '-t', String(durSec),
+        ...(info && info.hasVideo && info.vIndex !== undefined ? ['-map', '0:' + info.vIndex] : []),
+        ...(audioIndex !== null ? ['-map', '0:' + audioIndex] : (info && info.hasAudio && info.aIndex !== undefined ? ['-map', '0:' + info.aIndex] : [])),
+        '-sn',
+        '-c:v', 'copy',
+        ...aArgs,
+        '-avoid_negative_ts', 'make_zero',
+        '-f', 'mpegts',
+        'pipe:1'
+      ];
+
+      res.writeHead(200, {
+        'Content-Type': 'video/mp2t',
+        'Cache-Control': 'public, max-age=3600'
+      });
+
+      const segFf = spawnFfmpeg(segmentArgs);
+      segFf.stdout.pipe(res);
+      segFf.on('error', (e) => { console.error('[hls/segment] spawn error:', e); try { res.end(); } catch(_) {} });
+      req.on('close', () => { try { segFf.kill('SIGKILL'); } catch(_) {} });
+      return;
+    }
+
     if (parsed.pathname === '/stream') {
       console.log('[stream] path=' + filePath + ' start=' + (parsed.query.start || '0') + ' range=' + (req.headers.range || '-'));
       if (!filePath) { res.writeHead(400); res.end('Missing path'); return; }

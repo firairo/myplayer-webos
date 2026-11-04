@@ -72,6 +72,30 @@ const Player = (() => {
       });
   }
 
+  /** Воспроизведение через сегментированный HLS-плейлист (чанками по 6с). */
+  function playHls(filePath, label, subtitlePath, duration, startAt) {
+    fetch(getKillUrl()).catch(() => {});
+    stopPositionPoller();
+    stopMemPoller();
+    mode = 'hls';
+    baseOffset = 0;
+    knownDuration = duration || 0;
+    currentSubtitlePath = subtitlePath || null;
+    currentPath = filePath;
+    setLabel(label);
+
+    const hlsUrl = getHlsUrl(filePath);
+    video.src = hlsUrl;
+    video.addEventListener('loadedmetadata', () => {
+      attachSubsIfNeeded();
+      if (startAt > 0) {
+        video.currentTime = startAt;
+      }
+    }, { once: true });
+    video.play().catch((e) => console.warn('HLS play() отклонён:', e));
+    startMemPoller();
+  }
+
   /** Тестовый поток, который генерирует сам ffmpeg на TV. */
   function playTest(kind, label) {
     lastProbe = { test: kind };
@@ -104,7 +128,8 @@ const Player = (() => {
             playDirect(getStreamUrl(filePathOrUrl), label, subtitlePath, 'direct');
           }
         } else {
-          playTranscoded(filePathOrUrl, label, subtitlePath, info.duration, startOffset);
+          // Для не-direct файлов используем сегментированный HLS
+          playHls(filePathOrUrl, label, subtitlePath, info.duration, startOffset);
         }
       })
       .catch((e) => {

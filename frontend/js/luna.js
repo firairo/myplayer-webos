@@ -17,6 +17,11 @@ function getStreamUrl(filePath) {
   return SERVICE_BASE + '/stream?path=' + encodeURIComponent(filePath);
 }
 
+function getHlsUrl(filePath, audioIndex) {
+  const aid = (audioIndex !== null && audioIndex !== undefined) ? '&aid=' + audioIndex : '';
+  return SERVICE_BASE + '/hls/playlist.m3u8?path=' + encodeURIComponent(filePath) + aid;
+}
+
 function getProbeUrl(filePath) {
   return SERVICE_BASE + '/probe?path=' + encodeURIComponent(filePath);
 }
