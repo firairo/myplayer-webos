@@ -151,7 +151,14 @@ function findMatchingSubtitle(entries, videoEntry) {
 const controls = document.getElementById('controls');
 let hideTimer = null;
 
+function isAnyDialogOpen() {
+  const resume = document.getElementById('resume-dialog');
+  const track = document.getElementById('track-dialog');
+  return (resume && !resume.classList.contains('hidden')) || (track && !track.classList.contains('hidden'));
+}
+
 function showControls() {
+  if (isAnyDialogOpen()) return; // Не трогаем управление и фокус, если открыт диалог!
   controls.style.display = '';
   Remote.refresh(document.getElementById('screen-player'));
   clearTimeout(hideTimer);
@@ -164,6 +171,7 @@ function showControls() {
 }
 
 function resetHideTimer() {
+  if (isAnyDialogOpen()) return;
   if (document.getElementById('screen-player').classList.contains('active')) {
     showControls();
   }
@@ -277,7 +285,9 @@ function showResumeDialog(filePath, label, subtitlePath, savedSec) {
     Player.playSmart(filePath, label, subtitlePath, 0);
   };
 
-  Remote.refresh(dialog);
+  setTimeout(() => {
+    Remote.refresh(dialog);
+  }, 50);
 }
 
 function closeResumeDialog() {
@@ -309,13 +319,9 @@ function replayWithTracks() {
           if (info.direct) {
             Player.playDirect(streamUrl, label, null, 'direct');
           } else {
-            // Переключаем дорожку через HLS-плейлист
-            const hlsUrl = getHlsUrl(savedPath, savedAudio);
-            Player.video.src = hlsUrl;
-            Player.video.addEventListener('loadedmetadata', () => {
-              if (savedTime > 2) Player.video.currentTime = savedTime;
-            }, { once: true });
+            Player.video.src = streamUrl;
             Player.video.play().catch(() => {});
+            Player.setTranscodeState(savedPath, label, info.duration || 0, savedTime);
           }
         })
         .catch(() => {

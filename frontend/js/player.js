@@ -65,7 +65,11 @@ const Player = (() => {
       .then(() => new Promise((r) => setTimeout(r, 150)))
       .then(() => {
         if (mode !== 'transcode' || currentPath !== filePath) return;
-        video.src = getStreamUrl(filePath) + '&start=' + encodeURIComponent(baseOffset);
+        video.pause();
+        video.removeAttribute('src');
+        video.load();
+        const tParam = '&t=' + Date.now();
+        video.src = getStreamUrl(filePath) + '&start=' + encodeURIComponent(baseOffset) + tParam;
         video.play().catch((e) => console.warn('play() отклонён:', e));
         video.addEventListener('loadedmetadata', attachSubsIfNeeded, { once: true });
         startPositionPoller();
@@ -128,8 +132,8 @@ const Player = (() => {
             playDirect(getStreamUrl(filePathOrUrl), label, subtitlePath, 'direct');
           }
         } else {
-          // Для не-direct файлов используем сегментированный HLS
-          playHls(filePathOrUrl, label, subtitlePath, info.duration, startOffset);
+          // Используем проверенный поток с startOffset
+          playTranscoded(filePathOrUrl, label, subtitlePath, info.duration, startOffset);
         }
       })
       .catch((e) => {
@@ -321,14 +325,11 @@ const Player = (() => {
     positionPoller = setInterval(() => {
       if (mode !== 'transcode') { stopPositionPoller(); return; }
       fetch(getPositionUrl()).then((r) => r.json()).then((d) => {
-        if (d.running && d.currentSec > 0) {
-          lastKnownTime = baseOffset + d.currentSec;
-          // Не трогаем UI пока пользователь тащит ползунок — иначе скачет
-          if (seeking) return;
-          const dur = knownDuration;
-          timeCurrent.textContent = fmt(lastKnownTime);
-          timeDuration.textContent = fmt(dur);
-          if (dur) seek.value = String((lastKnownTime / dur) * 1000);
+        // Если видео еще не начало отдавать timeupdate (буферизация), показываем базовое смещение
+        if (mode === 'transcode' && (!video.currentTime || video.currentTime === 0)) {
+          if (!seeking) {
+            timeCurrent.textContent = fmt(baseOffset);
+          }
         }
         checkMemory(d.freeMB);
       }).catch(() => {});

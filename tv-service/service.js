@@ -605,7 +605,7 @@ const server = http.createServer(async (req, res) => {
           const segStart = (i * segmentDur).toFixed(2);
           const thisDur = (i === totalSegments - 1 && duration > 0) ? (duration - (i * segmentDur)).toFixed(2) : segmentDur.toFixed(2);
           m3u8 += '#EXTINF:' + thisDur + ',\n';
-          m3u8 += '/hls/segment.ts?path=' + encodeURIComponent(filePath) + '&start=' + segStart + '&dur=' + segmentDur + aid + '\n';
+          m3u8 += 'http://127.0.0.1:' + PORT + '/hls/segment.ts?path=' + encodeURIComponent(filePath) + '&start=' + segStart + '&dur=' + segmentDur + aid + '\n';
         }
         m3u8 += '#EXT-X-ENDLIST\n';
 

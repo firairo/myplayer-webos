@@ -12,9 +12,19 @@ const Remote = (() => {
   let currentIndex = 0;
 
   function refresh(scope) {
-    const root = scope || document.querySelector('.screen.active');
-    focusables = Array.from(root.querySelectorAll('[data-focusable]'))
-      .filter((el) => el.offsetParent !== null);
+    let root = scope;
+    if (!root) {
+      const resumeDialog = document.getElementById('resume-dialog');
+      const trackDialog = document.getElementById('track-dialog');
+      if (resumeDialog && !resumeDialog.classList.contains('hidden')) {
+        root = resumeDialog;
+      } else if (trackDialog && !trackDialog.classList.contains('hidden')) {
+        root = trackDialog;
+      } else {
+        root = document.querySelector('.screen.active') || document.body;
+      }
+    }
+    focusables = Array.from(root.querySelectorAll('[data-focusable]'));
     currentIndex = Math.max(0, focusables.findIndex((el) => el.classList.contains('focused')));
     if (currentIndex === -1) currentIndex = 0;
     applyFocus();
@@ -41,6 +51,9 @@ const Remote = (() => {
 
   document.addEventListener('keydown', (e) => {
     const activeIsInput = document.activeElement && document.activeElement.tagName === 'INPUT';
+    const trackOpen = !document.getElementById('track-dialog').classList.contains('hidden');
+    const resumeOpen = !document.getElementById('resume-dialog').classList.contains('hidden');
+    const dialogOpen = trackOpen || resumeOpen;
 
     switch (e.keyCode) {
       case 38: // Up
@@ -49,11 +62,25 @@ const Remote = (() => {
       case 40: // Down
         if (!activeIsInput) { move(1); e.preventDefault(); }
         break;
-      case 37: // Left
-        document.dispatchEvent(new CustomEvent('app:left'));
+      case 37: // Left — перемотка назад на 10с в плеере
+        if (!dialogOpen) {
+          if (document.getElementById('screen-player').classList.contains('active')) {
+            document.dispatchEvent(new CustomEvent('app:seek', { detail: -10 }));
+          } else {
+            document.dispatchEvent(new CustomEvent('app:left'));
+          }
+          e.preventDefault();
+        }
         break;
-      case 39: // Right
-        document.dispatchEvent(new CustomEvent('app:right'));
+      case 39: // Right — перемотка вперед на 10с в плеере
+        if (!dialogOpen) {
+          if (document.getElementById('screen-player').classList.contains('active')) {
+            document.dispatchEvent(new CustomEvent('app:seek', { detail: 10 }));
+          } else {
+            document.dispatchEvent(new CustomEvent('app:right'));
+          }
+          e.preventDefault();
+        }
         break;
       case 13: // Enter/OK
         if (!activeIsInput) {
