@@ -163,6 +163,11 @@ function cleanupSystemMemory() {
     } catch (_) {}
   }
 
+  // Глушим системный медиа-индексатор cbox, который сканирует тысячи файлов на флешках и перегружает USB I/O
+  try {
+    execFileSync('killall', ['-STOP', 'cbox']);
+  } catch (_) {}
+
   // Сброс дискового кэша страниц
   try {
     fs.writeFileSync('/proc/sys/vm/drop_caches', '3');
@@ -173,7 +178,7 @@ function cleanupSystemMemory() {
     try { global.gc(); } catch (_) {}
   }
 
-  console.log('[cleanup] Память очищена, фоновые приложения закрыты');
+  console.log('[cleanup] Память очищена, cbox приостановлен, фоновые приложения закрыты');
 }
 
 // ---------- ffprobe (async — не блокирует event loop) ----------
@@ -864,6 +869,9 @@ process.on('SIGINT', () => { killActiveFFmpeg(); process.exit(0); });
 const LOW_MEM_MB = 30;       // порог: < 30 МБ доступно (MemAvailable) — останавливаем ffmpeg
 const NODE_RSS_LIMIT_MB = 80; // порог: RSS Node.js > 80 МБ — форсим GC
 setInterval(() => {
+  // Гарантируем, что медиа-индексатор cbox не запустился повторно при вставке USB
+  try { execFileSync('killall', ['-STOP', 'cbox']); } catch (_) {}
+
   const availMB = getAvailableMemMB();
   const totalMB = Math.round(os.totalmem() / 1048576);
   const mem = process.memoryUsage();

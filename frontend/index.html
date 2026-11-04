@@ -30,15 +30,27 @@
     </div>
 
     <!-- Версия приложения в правом нижнем углу -->
-    <div class="version-tag">v1.3.0</div>
+    <div class="version-tag">v1.3.1</div>
 
     <!-- Диалог Changelog (История изменений) -->
     <div id="changelog-dialog" class="changelog-modal hidden">
       <div class="changelog-header">
         <div class="track-dialog-title" style="margin-bottom:0">📋 История изменений (Changelog)</div>
-        <div class="changelog-ver">MyPlayer v1.3.0</div>
+        <div class="changelog-ver">MyPlayer v1.3.1</div>
       </div>
       <div class="changelog-scroll" id="changelog-scroll">
+        <div class="changelog-card" data-focusable>
+          <div class="changelog-card-header">
+            <span class="changelog-card-title">v1.3.1</span>
+            <span class="changelog-card-date">04.11.2026</span>
+          </div>
+          <ul class="changelog-list">
+            <li><strong>Устранение микро-задержек 4K:</strong> автоматическая блокировка фонового индексатора LG (<code>cbox</code>), который непрерывно сканировал папки на флешках и перегружал шину USB.</li>
+            <li><strong>Стабилизация USB I/O:</strong> разгрузка контроллера накопителя при просмотре тяжелых 4K Remux (75+ Мбит/с), чистое и плавное воспроизведение без спотыканий.</li>
+            <li><strong>Периодический контроль:</strong> автоматическое усыпление системных сканеров при подключении новых накопителей.</li>
+          </ul>
+        </div>
+
         <div class="changelog-card" data-focusable>
           <div class="changelog-card-header">
             <span class="changelog-card-title">v1.3.0</span>
