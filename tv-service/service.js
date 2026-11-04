@@ -41,7 +41,7 @@ const FORCE_REENCODE_HIGH_BIT_DEPTH = false;
 
 const ROOTS = ['/tmp/usb'];
 
-const DIRECT_EXT = new Set(['.mp4', '.m4v', '.mov', '.webm']);
+const DIRECT_EXT = new Set(['.mp4', '.m4v', '.mov', '.webm', '.mkv']);
 const NATIVE_VIDEO_CODECS = new Set(['h264', 'hevc']);
 const NATIVE_AUDIO_CODECS = new Set(['aac', 'mp3', 'ac3', 'eac3']);
 
@@ -93,6 +93,7 @@ function mimeFor(ext) {
     case '.mp4': case '.m4v': return 'video/mp4';
     case '.webm': return 'video/webm';
     case '.mov': return 'video/quicktime';
+    case '.mkv': return 'video/x-matroska';
     case '.srt': return 'text/plain; charset=utf-8';
     case '.vtt': return 'text/vtt; charset=utf-8';
     default: return 'application/octet-stream';
@@ -126,6 +127,17 @@ try {
 function sendJson(res, code, obj) {
   res.writeHead(code, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' });
   res.end(JSON.stringify(obj));
+}
+
+// На Linux os.freemem() возвращает только MemFree (без учёта дисковых кэшей и буферов).
+// Читаем реальный MemAvailable из /proc/meminfo.
+function getAvailableMemMB() {
+  try {
+    const meminfo = fs.readFileSync('/proc/meminfo', 'utf8');
+    const m = /MemAvailable:\s+(\d+)\s+kB/.exec(meminfo);
+    if (m) return Math.round(parseInt(m[1], 10) / 1024);
+  } catch (_) {}
+  return Math.round(os.freemem() / 1048576);
 }
 
 // Очистка системной памяти при старте / по запросу:
@@ -253,7 +265,12 @@ function buildPlan(filePath, info, startSec, audioIndex, subIndex) {
     ];
   } else if (!needsReencode) {
     kind = 'remux (видео копируется)';
-    vArgs = ['-c:v', 'copy'];
+    // Для HEVC и H.264 в MPEG-TS обязателен фильтр mp4toannexb — он вставляет VPS/SPS/PPS
+    // перед каждым ключевым кадром. Без этого при перемотке/старте декодер webOS не видит заголовков и зависает!
+    const bsf = (info && info.vcodec === 'hevc')
+      ? ['-bsf:v', 'hevc_mp4toannexb']
+      : ((info && info.vcodec === 'h264') ? ['-bsf:v', 'h264_mp4toannexb'] : []);
+    vArgs = ['-c:v', 'copy', ...bsf];
     isRemux = true;
   } else if (isHdr(info)) {
     kind = 'reencode HDR->SDR';
@@ -269,16 +286,30 @@ function buildPlan(filePath, info, startSec, audioIndex, subIndex) {
     ];
   }
 
+  // Если явно передан audioIndex, проверяем кодек именно этой дорожки, а не дефолтной info.acodec
+  let selectedAcodec = info ? info.acodec : null;
+  let selectedChannels = (info && info.channels) || 2;
+  if (audioIndex !== null && audioIndex !== undefined && info && info.streams) {
+    const s = info.streams.find((x) => x.i === audioIndex);
+    if (s) {
+      selectedAcodec = s.c;
+      selectedChannels = s.ch || 2;
+    }
+  }
+
   const aArgs = (!info || info.hasAudio !== false)
-    ? (info && NATIVE_AUDIO_CODECS.has(info.acodec)
+    ? (selectedAcodec && NATIVE_AUDIO_CODECS.has(selectedAcodec)
         ? ['-c:a', 'copy']
-        : ['-c:a', 'aac', '-b:a', '256k', '-ac', Math.min(6, (info && info.channels) || 2)])
+        : ['-c:a', 'aac', '-b:a', '256k', '-ac', Math.min(6, selectedChannels)])
     : ['-an'];
 
   // Ограничиваем скорость отдачи ffmpeg:
-  // Remux: readrate 1.3 — даёт небольшой запас (30%), но не позволяет ffmpeg заливать гигабайты в буфер плеера и переполнять RAM.
-  // Reencode: readrate 2.0 — запас для транскодинга.
-  const readrateArgs = isRemux ? ['-readrate', '1.3'] : ['-readrate', '2.0'];
+  // Remux: readrate 1.05 с начальным берстом 3.0с — видео стартует мгновенно (3 сек за долю секунды),
+  // а затем идёт строго в темпе воспроизведения (+5%). Это исключает переполнение RAM Chromium на 4K Remux (75+ Mbps).
+  // Reencode: readrate 1.4 с начальным берстом 2.0с — достаточный запас для плавного транскодинга.
+  const readrateArgs = isRemux
+    ? ['-readrate', '1.05', '-readrate_initial_burst', '3.0']
+    : ['-readrate', '1.4', '-readrate_initial_burst', '2.0'];
 
   const args = [
     '-nostdin', '-hide_banner',
@@ -296,6 +327,7 @@ function buildPlan(filePath, info, startSec, audioIndex, subIndex) {
     ...vArgs,
     ...aArgs,
     '-avoid_negative_ts', 'make_zero',
+    '-mpegts_flags', 'resend_headers+initial_discontinuity',
     '-f', 'mpegts',
     'pipe:1'
   ];
@@ -306,11 +338,10 @@ function buildPlan(filePath, info, startSec, audioIndex, subIndex) {
 function spawnFfmpeg(args) {
   // Ограничиваем буферы stdio чтобы Node не копил данные в RAM.
   // highWaterMark=65536 (64KB) вместо дефолтных ~1MB для stdout.
+  // Запускаем напрямую FFMPEG_PATH (без nice), чтобы ff.pid указывал на сам ffmpeg,
+  // а не на оболочку nice — иначе SIGKILL убивал nice, оставляя ffmpeg зомби!
   const opts = { stdio: ['ignore', 'pipe', 'pipe'] };
-  const proc = NICE_AVAILABLE
-    ? spawn('nice', ['-n', '15', FFMPEG_PATH, ...args], opts)
-    : spawn(FFMPEG_PATH, args, opts);
-  // Уменьшаем буфер stdout — основной потребитель RAM при стриминге
+  const proc = spawn(FFMPEG_PATH, args, opts);
   if (proc.stdout) proc.stdout.highWaterMark = 64 * 1024;
   return proc;
 }
@@ -323,6 +354,8 @@ function killActiveFFmpeg() {
     f.running = false;
     console.log('[ffmpeg] принудительно убит pid=' + f.pid);
   }
+  // Гарантированно подчищаем любые сиротские процессы ffmpeg
+  try { execFileSync('killall', ['-9', 'ffmpeg']); } catch (_) {}
 }
 
 function runFfmpeg(req, res, args, meta) {
@@ -503,7 +536,7 @@ const server = http.createServer(async (req, res) => {
 
     if (parsed.pathname === '/cleanup') {
       cleanupSystemMemory();
-      sendJson(res, 200, { ok: true, freeMB: Math.round(os.freemem() / 1048576) });
+      sendJson(res, 200, { ok: true, freeMB: getAvailableMemMB() });
       return;
     }
 
@@ -513,7 +546,7 @@ const server = http.createServer(async (req, res) => {
         running: !!(f && f.running),
         currentSec: (f && f.currentSec) || 0,
         bytesSent: (f && f.bytesSent) || 0,
-        freeMB: Math.round(os.freemem() / 1048576)
+        freeMB: getAvailableMemMB()
       });
       return;
     }
@@ -522,7 +555,7 @@ const server = http.createServer(async (req, res) => {
       sendJson(res, 200, {
         service: {
           node: process.version, arch: os.arch(), uptimeSec: Math.round((Date.now() - STARTED_AT) / 1000),
-          loadavg: os.loadavg().map((x) => x.toFixed(2)), freeMemMB: Math.round(os.freemem() / 1048576),
+          loadavg: os.loadavg().map((x) => x.toFixed(2)), freeMemMB: getAvailableMemMB(),
           totalMemMB: Math.round(os.totalmem() / 1048576), cpus: os.cpus().length,
           ffmpeg: ffmpegAvailable(), ffprobe: ffprobeAvailable(), ffmpegVersion: FFMPEG_VERSION, nice: NICE_AVAILABLE,
           forceReencode10bit: FORCE_REENCODE_HIGH_BIT_DEPTH, maxWidth: TRANSCODE_MAX_WIDTH
@@ -828,17 +861,17 @@ process.on('SIGINT', () => { killActiveFFmpeg(); process.exit(0); });
 // Каждые 30 секунд проверяем состояние памяти.
 // Если свободной RAM меньше порога — убиваем ffmpeg заблаговременно,
 // чтобы система (webOS OOM killer) не убила всё приложение целиком.
-const LOW_MEM_MB = 50;       // порог: < 50 МБ свободно — убиваем ffmpeg
+const LOW_MEM_MB = 30;       // порог: < 30 МБ доступно (MemAvailable) — останавливаем ffmpeg
 const NODE_RSS_LIMIT_MB = 80; // порог: RSS Node.js > 80 МБ — форсим GC
 setInterval(() => {
-  const freeMB = Math.round(os.freemem() / 1048576);
+  const availMB = getAvailableMemMB();
   const totalMB = Math.round(os.totalmem() / 1048576);
   const mem = process.memoryUsage();
   const rss = Math.round(mem.rss / 1048576);
   const heap = Math.round(mem.heapUsed / 1048576);
-  console.log('[mem] free=' + freeMB + 'MB total=' + totalMB + 'MB node_rss=' + rss + 'MB heap=' + heap + 'MB');
-  if (freeMB < LOW_MEM_MB) {
-    console.warn('[mem] КРИТИЧНО: свободно ' + freeMB + 'МБ < ' + LOW_MEM_MB + 'МБ — останавливаем ffmpeg');
+  console.log('[mem] avail=' + availMB + 'MB total=' + totalMB + 'MB node_rss=' + rss + 'MB heap=' + heap + 'MB');
+  if (availMB < LOW_MEM_MB) {
+    console.warn('[mem] КРИТИЧНО: доступно ' + availMB + 'МБ < ' + LOW_MEM_MB + 'МБ — останавливаем ffmpeg');
     killActiveFFmpeg();
   }
   // Если Node.js сам раздулся — пробуем освободить память

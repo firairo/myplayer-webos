@@ -430,8 +430,8 @@ function replayWithTracks() {
       return fetch(getProbeUrl(savedPath))
         .then((r) => r.json())
         .then((info) => {
-          if (info.direct) {
-            Player.playDirect(streamUrl, label, null, 'direct');
+          if (info.direct && savedAudio === null) {
+            Player.playSmart(savedPath, label, null, savedTime);
           } else {
             Player.video.src = streamUrl;
             Player.video.play().catch(() => {});
@@ -529,7 +529,10 @@ document.addEventListener('app:playpause', () => {
 });
 
 document.addEventListener('app:seek', (e) => {
-  if (screens.player.classList.contains('active')) Player.seekBy(e.detail);
+  if (screens.player.classList.contains('active')) {
+    showControls();
+    Player.seekBy(e.detail);
+  }
 });
 
 // ---------- Старт ----------

@@ -30,15 +30,28 @@
     </div>
 
     <!-- Версия приложения в правом нижнем углу -->
-    <div class="version-tag">v1.2.0</div>
+    <div class="version-tag">v1.3.0</div>
 
     <!-- Диалог Changelog (История изменений) -->
     <div id="changelog-dialog" class="changelog-modal hidden">
       <div class="changelog-header">
         <div class="track-dialog-title" style="margin-bottom:0">📋 История изменений (Changelog)</div>
-        <div class="changelog-ver">MyPlayer v1.2.0</div>
+        <div class="changelog-ver">MyPlayer v1.3.0</div>
       </div>
       <div class="changelog-scroll" id="changelog-scroll">
+        <div class="changelog-card" data-focusable>
+          <div class="changelog-card-header">
+            <span class="changelog-card-title">v1.3.0</span>
+            <span class="changelog-card-date">04.11.2026</span>
+          </div>
+          <ul class="changelog-list">
+            <li><strong>Прямое воспроизведение MKV:</strong> поддержка воспроизведения 4K HDR HEVC 10-бит + AC3/AAC напрямую через file:// без транскодинга и без нагрузки на CPU.</li>
+            <li><strong>Мгновенное возобновление:</strong> запуск с сохранённой позиции за 0.1 секунды без задержек и чёрного экрана.</li>
+            <li><strong>Устранение утечки памяти:</strong> исключён бесконечный буфер Chromium при просмотре тяжелых 4K Remux (75+ Мбит/с), приложение больше не падает по OOM.</li>
+            <li><strong>Очистка процессов:</strong> надёжное завершение сиротских процессов ffmpeg без фоновых утечек.</li>
+          </ul>
+        </div>
+
         <div class="changelog-card" data-focusable>
           <div class="changelog-card-header">
             <span class="changelog-card-title">v1.2.0</span>

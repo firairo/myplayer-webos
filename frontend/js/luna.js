@@ -3,8 +3,8 @@
  * крутится на самом TV как обычный процесс на 127.0.0.1:7788.
  */
 const SERVICE_BASE = 'http://127.0.0.1:7788';
-const APP_VERSION = 'v1.2.0';
-const APP_BUILD = 'build 10 · 2026-11-04';
+const APP_VERSION = 'v1.3.0';
+const APP_BUILD = 'build 11 · 2026-11-04';
 
 function listDir(path, onSuccess, onFailure) {
   const q = path ? '?path=' + encodeURIComponent(path) : '';
