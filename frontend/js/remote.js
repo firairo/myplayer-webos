@@ -55,9 +55,14 @@ const Remote = (() => {
       case 39: // Right
         document.dispatchEvent(new CustomEvent('app:right'));
         break;
-      case 13: // Enter/OK — в плеере пауза, в меню выбор
+      case 13: // Enter/OK
         if (!activeIsInput) {
-          if (document.getElementById('screen-player').classList.contains('active')) {
+          const trackOpen = !document.getElementById('track-dialog').classList.contains('hidden');
+          const resumeOpen = !document.getElementById('resume-dialog').classList.contains('hidden');
+
+          if (trackOpen || resumeOpen) {
+            activateCurrent();
+          } else if (document.getElementById('screen-player').classList.contains('active')) {
             document.dispatchEvent(new CustomEvent('app:playpause'));
           } else {
             activateCurrent();
