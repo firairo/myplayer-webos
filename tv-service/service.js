@@ -27,11 +27,11 @@ const util = require('util');
 
 const execFileAsync = util.promisify(execFile);
 
-const PORT = 7788;
+const PORT = parseInt(process.env.PORT || '7788', 10);
 const STARTED_AT = Date.now();
 
-const FFMPEG_PATH = '/home/root/bin/ffmpeg';
-const FFPROBE_PATH = '/home/root/bin/ffprobe';
+const FFMPEG_PATH = process.env.FFMPEG_PATH || '/home/root/bin/ffmpeg';
+const FFPROBE_PATH = process.env.FFPROBE_PATH || '/home/root/bin/ffprobe';
 
 // Максимальная ширина видео при перекодировании (99999 = без ограничения).
 const TRANSCODE_MAX_WIDTH = 99999;
@@ -39,7 +39,9 @@ const TRANSCODE_MAX_WIDTH = 99999;
 // true = принудительно перекодировать 10-бит HEVC/HDR в 8-бит H.264.
 const FORCE_REENCODE_HIGH_BIT_DEPTH = false;
 
-const ROOTS = ['/tmp/usb'];
+const ROOTS = process.env.MYPLAYER_ROOTS ? process.env.MYPLAYER_ROOTS.split(':').filter(Boolean) : ['/tmp/usb'];
+const OPTICAL_MOUNT_DIR = process.env.OPTICAL_MOUNT_DIR || '/tmp/usb/cdrom/disc';
+const OPTICAL_DEV = process.env.OPTICAL_DEV || '/dev/sr0';
 
 const DIRECT_EXT = new Set(['.mp4', '.m4v', '.mov', '.webm', '.mkv', '.m2ts', '.ts', '.vob']);
 const NATIVE_VIDEO_CODECS = new Set(['h264', 'hevc', 'av1']);
@@ -519,7 +521,7 @@ function ensureTestFile(cb) {
 }
 
 // ---------- сервер ----------
-const server = http.createServer(async (req, res) => {
+async function handleRequest(req, res) {
   // CORS — без этого fetch() из webOS-приложения может быть заблокирован
   res.setHeader('Access-Control-Allow-Origin', '*');
   res.setHeader('Access-Control-Allow-Headers', 'Range');
@@ -531,7 +533,7 @@ const server = http.createServer(async (req, res) => {
     const filePath = parsed.query.path;
 
     if (parsed.pathname === '/eject') {
-      require('child_process').exec('/bin/umount -l /tmp/usb/cdrom/disc 2>/dev/null; /usr/bin/eject /dev/sr0');
+      require('child_process').exec('/bin/umount -l ' + OPTICAL_MOUNT_DIR + ' 2>/dev/null; /usr/bin/eject ' + OPTICAL_DEV);
       sendJson(res, 200, { ok: true });
       return;
     }
@@ -858,51 +860,79 @@ const server = http.createServer(async (req, res) => {
     console.error('[server] необработанная ошибка:', e);
     if (!res.headersSent) { res.writeHead(500); res.end(e.message || 'Internal error'); }
   }
-}).listen(PORT, '127.0.0.1', () => {
-  console.log('MyPlayer standalone service listening on 127.0.0.1:' + PORT);
-  cleanupSystemMemory();
-});
+}
 
-server.on('error', (e) => {
-  if (e.code === 'EADDRINUSE') {
-    console.error('Порт ' + PORT + ' уже занят — старая копия сервиса ещё работает. Выполните: pkill -f "node service.js"');
-  } else {
-    console.error('Ошибка сервера:', e);
-  }
-  process.exit(1);
-});
+function startServer() {
+  const server = http.createServer(handleRequest).listen(PORT, '127.0.0.1', () => {
+    console.log('MyPlayer standalone service listening on 127.0.0.1:' + PORT);
+    cleanupSystemMemory();
+  });
 
-// Graceful shutdown: убиваем ffmpeg при остановке сервиса
-process.on('SIGTERM', () => { killActiveFFmpeg(); process.exit(0); });
-process.on('SIGINT', () => { killActiveFFmpeg(); process.exit(0); });
-
-// ---------- мониторинг памяти ----------
-// Каждые 30 секунд проверяем состояние памяти.
-// Если свободной RAM меньше порога — убиваем ffmpeg заблаговременно,
-// чтобы система (webOS OOM killer) не убила всё приложение целиком.
-const LOW_MEM_MB = 30;       // порог: < 30 МБ доступно (MemAvailable) — останавливаем ffmpeg
-const NODE_RSS_LIMIT_MB = 80; // порог: RSS Node.js > 80 МБ — форсим GC
-setInterval(() => {
-  // Гарантируем, что медиа-индексатор cbox не запустился повторно при вставке USB
-  try { execFileSync('killall', ['-STOP', 'cbox']); } catch (_) {}
-
-  const availMB = getAvailableMemMB();
-  const totalMB = Math.round(os.totalmem() / 1048576);
-  const mem = process.memoryUsage();
-  const rss = Math.round(mem.rss / 1048576);
-  const heap = Math.round(mem.heapUsed / 1048576);
-  console.log('[mem] avail=' + availMB + 'MB total=' + totalMB + 'MB node_rss=' + rss + 'MB heap=' + heap + 'MB');
-  if (availMB < LOW_MEM_MB) {
-    console.warn('[mem] КРИТИЧНО: доступно ' + availMB + 'МБ < ' + LOW_MEM_MB + 'МБ — останавливаем ffmpeg');
-    killActiveFFmpeg();
-  }
-  // Если Node.js сам раздулся — пробуем освободить память
-  if (rss > NODE_RSS_LIMIT_MB) {
-    console.warn('[mem] Node RSS=' + rss + 'MB > ' + NODE_RSS_LIMIT_MB + 'MB — форсим GC');
-    if (global.gc) {
-      global.gc();
+  server.on('error', (e) => {
+    if (e.code === 'EADDRINUSE') {
+      console.error('Порт ' + PORT + ' уже занят — старая копия сервиса ещё работает. Выполните: pkill -f "node service.js"');
+    } else {
+      console.error('Ошибка сервера:', e);
     }
-    // Убиваем ffmpeg если он работает — это основной потребитель буферов
-    killActiveFFmpeg();
-  }
-}, 30 * 1000).unref(); // .unref() — не мешаем process.exit()
+    process.exit(1);
+  });
+
+  // Graceful shutdown: убиваем ffmpeg при остановке сервиса
+  process.on('SIGTERM', () => { killActiveFFmpeg(); process.exit(0); });
+  process.on('SIGINT', () => { killActiveFFmpeg(); process.exit(0); });
+
+  // ---------- мониторинг памяти ----------
+  // Каждые 30 секунд проверяем состояние памяти.
+  // Если свободной RAM меньше порога — убиваем ffmpeg заблаговременно,
+  // чтобы система (webOS OOM killer) не убила всё приложение целиком.
+  const LOW_MEM_MB = 30;       // порог: < 30 МБ доступно (MemAvailable) — останавливаем ffmpeg
+  const NODE_RSS_LIMIT_MB = 80; // порог: RSS Node.js > 80 МБ — форсим GC
+  setInterval(() => {
+    // Гарантируем, что медиа-индексатор cbox не запустился повторно при вставке USB
+    try { execFileSync('killall', ['-STOP', 'cbox']); } catch (_) {}
+
+    const availMB = getAvailableMemMB();
+    const totalMB = Math.round(os.totalmem() / 1048576);
+    const mem = process.memoryUsage();
+    const rss = Math.round(mem.rss / 1048576);
+    const heap = Math.round(mem.heapUsed / 1048576);
+    console.log('[mem] avail=' + availMB + 'MB total=' + totalMB + 'MB node_rss=' + rss + 'MB heap=' + heap + 'MB');
+    if (availMB < LOW_MEM_MB) {
+      console.warn('[mem] КРИТИЧНО: доступно ' + availMB + 'МБ < ' + LOW_MEM_MB + 'МБ — останавливаем ffmpeg');
+      killActiveFFmpeg();
+    }
+    // Если Node.js сам раздулся — пробуем освободить память
+    if (rss > NODE_RSS_LIMIT_MB) {
+      console.warn('[mem] Node RSS=' + rss + 'MB > ' + NODE_RSS_LIMIT_MB + 'MB — форсим GC');
+      if (global.gc) {
+        global.gc();
+      }
+      // Убиваем ffmpeg если он работает — это основной потребитель буферов
+      killActiveFFmpeg();
+    }
+  }, 30 * 1000).unref(); // .unref() — не мешаем process.exit()
+
+  return server;
+}
+
+if (require.main === module) {
+  startServer();
+}
+
+module.exports = {
+  DIRECT_EXT,
+  NATIVE_VIDEO_CODECS,
+  NATIVE_AUDIO_CODECS,
+  debugState,
+  isPathAllowed,
+  findUsbMountPoints,
+  mimeFor,
+  safeReaddir,
+  isHighBitDepth,
+  isHdr,
+  isDirectPlayable,
+  buildPlan,
+  serveFileRange,
+  handleRequest,
+  startServer
+};

@@ -97,6 +97,11 @@ jobs:
           done
           echo "Frontend structure OK"
 
+      - name: Run unit & integration tests (Node.js + Python)
+        run: |
+          node --test tests/*.test.js
+          python3 -m unittest discover -s tests -v
+
   release:
     name: Create GitHub Release
     needs: validate
