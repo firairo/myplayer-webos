@@ -31,15 +31,28 @@
     </div>
 
     <!-- Версия приложения в правом нижнем углу -->
-    <div class="version-tag">v1.4.0</div>
+    <div class="version-tag">v1.5.0</div>
 
     <!-- Диалог Changelog (История изменений) -->
     <div id="changelog-dialog" class="changelog-modal hidden">
       <div class="changelog-header">
         <div class="track-dialog-title" style="margin-bottom:0">📋 История изменений (Changelog)</div>
-        <div class="changelog-ver">MyPlayer v1.4.0</div>
+        <div class="changelog-ver">MyPlayer v1.5.0</div>
       </div>
       <div class="changelog-scroll" id="changelog-scroll">
+        <div class="changelog-card" data-focusable>
+          <div class="changelog-card-header">
+            <span class="changelog-card-title">v1.5.0</span>
+            <span class="changelog-card-date">30.12.2026</span>
+          </div>
+          <ul class="changelog-list">
+            <li><strong>Бэкенд на Rust (myplayer-service):</strong> сервис стриминга и демон оптического привода переписаны в один статический ARMv7-бинарник (1.1 МБ, без зависимостей от Node.js и Python).</li>
+            <li><strong>Экономия RAM в ~20 раз:</strong> потребление оперативной памяти снижено с 18–23 МБ до ~0.8 МБ (<code>VmRSS</code>), виртуальной памяти — со 121 МБ до 13.9 МБ.</li>
+            <li><strong>Надёжность 4K Remux:</strong> исправлена обработка кириллических метаданных MKV, подтверждено отсутствие утечек памяти и FD в стресс-тесте (Interstellar 89.3 ГБ, Inglourious Basterds 76.3 ГБ).</li>
+            <li><strong>Автотесты и релизы в CI:</strong> добавлены 25+ тестов (Node.js, Python, Rust) и кросс-компиляция <code>armv7-unknown-linux-musleabihf</code>.</li>
+          </ul>
+        </div>
+
         <div class="changelog-card" data-focusable>
           <div class="changelog-card-header">
             <span class="changelog-card-title">v1.4.0</span>
