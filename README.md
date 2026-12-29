@@ -109,5 +109,11 @@ Node-процессом через SSH оказался практичнее и 
 
 - `main` — стабильная ветка релизов.
 - `dev` — основная интеграционная ветка разработки.
-- `feat/*` / `fix/*` — ветки под задачи; вливаются через Pull Request в `dev`, после проверки `dev` вливается в `main`.
+- `feature/*` / `fix/*` — ветки под задачи; вливаются через Pull Request в `dev`, после проверки `dev` вливается в `main`.
 - **CI (`.github/workflows/ci.yml`):** при каждом `push` и `pull_request` в `dev` и `main` автоматически проверяет синтаксис JS (`node --check`), JSON, Python (`py_compile`), shell-скриптов (`sh -n`), структуру `frontend/` и согласованность версии в `appinfo.json`, `luna.js` и `index.html`.
+
+## Rust-бэкенд (v1.5.0)
+
+Серверная часть и демон оптического привода переписаны в один статический бинарник `myplayer-service` (`rust-service/`, таргет `armv7-unknown-linux-musleabihf`):
+
+![MyPlayer Rust Benchmark](docs/myplayer_rust_benchmark.png)
