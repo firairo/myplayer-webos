@@ -21,7 +21,7 @@ test('isPathAllowed allows ROOTS, /tmp/, http(s) URLs and rejects traversal', ()
   assert.equal(svc.isPathAllowed(tmpRoot), true);
   assert.equal(svc.isPathAllowed(path.join(tmpRoot, 'sda1', 'movie.mkv')), true);
   assert.equal(svc.isPathAllowed('/tmp/vlcwebos-test.mp4'), true);
-  assert.equal(svc.isPathAllowed(path.join(tmpRoot, '..', 'etc', 'passwd')), false);
+  assert.equal(svc.isPathAllowed(path.join(tmpRoot, '..', '..', 'etc', 'passwd')), false);
   assert.equal(svc.isPathAllowed('/etc/passwd'), false);
   assert.equal(svc.isPathAllowed('/home/root/secret'), false);
 });
