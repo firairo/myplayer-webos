@@ -1,0 +1,6 @@
+#!/bin/sh
+(
+    pkill -f '/home/root/vlcwebos-service/service.js' 2>/dev/null || true
+    sleep 1
+    cd /home/root/vlcwebos-service 2>/dev/null && nohup node --max-old-space-size=64 --expose-gc service.js </dev/null >/tmp/vlcwebos-service.log 2>&1 &
+) </dev/null >/dev/null 2>&1 &

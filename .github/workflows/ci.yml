@@ -1,0 +1,154 @@
+name: CI
+
+on:
+  push:
+    branches:
+      - main
+      - dev
+  pull_request:
+    branches:
+      - main
+      - dev
+
+jobs:
+  validate:
+    name: Lint, Syntax & Version Check
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+
+      - name: Check JavaScript syntax
+        run: |
+          node --check tv-service/service.js
+          for f in frontend/js/*.js; do
+            echo "Checking $f"
+            node --check "$f"
+          done
+
+      - name: Validate JSON files
+        run: |
+          python3 -c '
+          import glob, json
+          for p in ["frontend/appinfo.json", "services/com.example.vlcwebos.service/package.json", "services/com.example.vlcwebos.service/services.json"]:
+              with open(p, encoding="utf-8") as f:
+                  json.load(f)
+              print("Valid JSON:", p)
+          '
+
+      - name: Check Python syntax
+        run: |
+          python3 -m py_compile tv-service/optical_daemon.py
+
+      - name: Check Shell scripts syntax
+        run: |
+          for f in install.sh install-root.sh deploy-service.sh tv-service/restart-service.sh tv-service/tv_health_monitor.sh tv-service/init.d/*; do
+            echo "Checking $f"
+            if head -n 1 "$f" | grep -q bash; then
+              bash -n "$f"
+            else
+              sh -n "$f"
+            fi
+          done
+
+      - name: Check version and changelog consistency
+        run: |
+          python3 -c '
+          import json, re, sys
+
+          app_ver = json.load(open("frontend/appinfo.json", encoding="utf-8"))["version"]
+          luna_txt = open("frontend/js/luna.js", encoding="utf-8").read()
+          m_luna = re.search(r"APP_VERSION\s*=\s*\x27v([^\x27]+)\x27", luna_txt)
+          assert m_luna, "APP_VERSION not found in frontend/js/luna.js"
+          luna_ver = m_luna.group(1)
+
+          html = open("frontend/index.html", encoding="utf-8").read()
+          m_tag = re.search(r"<div class=\"version-tag\">v([^<]+)</div>", html)
+          m_hdr = re.search(r"<div class=\"changelog-ver\">MyPlayer v([^<]+)</div>", html)
+          m_card = re.search(r"<span class=\"changelog-card-title\">v([^<]+)</span>", html)
+          assert m_tag and m_hdr and m_card, "Version markers missing in frontend/index.html"
+
+          versions = {
+              "appinfo.json": app_ver,
+              "luna.js": luna_ver,
+              "index.html version-tag": m_tag.group(1),
+              "index.html changelog-ver": m_hdr.group(1),
+              "index.html top changelog-card": m_card.group(1),
+          }
+          print("Detected versions:", versions)
+          if len(set(versions.values())) != 1:
+              print("ERROR: Version mismatch!", file=sys.stderr)
+              sys.exit(1)
+          '
+
+      - name: Verify frontend package structure
+        run: |
+          for f in frontend/appinfo.json frontend/index.html frontend/icon.png frontend/largeIcon.png frontend/css/style.css; do
+            test -s "$f" || { echo "Missing or empty: $f"; exit 1; }
+          done
+          echo "Frontend structure OK"
+
+  notify-email:
+    name: Notify Email on main build
+    needs: validate
+    if: always() && github.event_name == 'push' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Send build status email
+        env:
+          SMTP_USERNAME: ${{ secrets.SMTP_USERNAME }}
+          SMTP_PASSWORD: ${{ secrets.SMTP_PASSWORD }}
+          MAIL_TO: firairo@gmail.com
+          BUILD_RESULT: ${{ needs.validate.result }}
+          COMMIT_MSG: ${{ github.event.head_commit.message }}
+          ACTOR: ${{ github.actor }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          python3 - <<'EOF'
+          import os, smtplib
+          from email.message import EmailMessage
+
+          user = os.environ.get("SMTP_USERNAME", "").strip()
+          password = os.environ.get("SMTP_PASSWORD", "").strip()
+          if not user or not password:
+              print("SMTP_USERNAME or SMTP_PASSWORD secret is not set. Skipping email.")
+              raise SystemExit(0)
+
+          result = os.environ.get("BUILD_RESULT", "unknown")
+          repo = os.environ.get("GITHUB_REPOSITORY", "")
+          commit_msg = os.environ.get("COMMIT_MSG", "").strip()
+          actor = os.environ.get("ACTOR", "")
+          run_url = os.environ.get("RUN_URL", "")
+
+          if result == "success":
+              subject = f"MyPlayer webOS — main собрался успешно"
+              status_line = "✅ Сборка ветки main прошла успешно."
+          else:
+              subject = f"MyPlayer webOS — ошибка сборки main ({result})"
+              status_line = f"❌ Сборка ветки main завершилась со статусом: {result}."
+
+          msg = EmailMessage()
+          msg["Subject"] = subject
+          msg["From"] = user
+          msg["To"] = os.environ["MAIL_TO"]
+          msg.set_content(
+              f"{status_line}\n\n"
+              f"Репозиторий: {repo}\n"
+              f"Ветка: main\n"
+              f"Автор: {actor}\n"
+              f"Коммит: {commit_msg}\n\n"
+              f"Лог сборки в GitHub Actions:\n{run_url}\n"
+          )
+
+          with smtplib.SMTP_SSL("smtp.gmail.com", 465) as smtp:
+              smtp.login(user, password)
+              smtp.send_message(msg)
+          print("Email sent successfully.")
+          EOF

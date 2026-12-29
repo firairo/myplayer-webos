@@ -44,6 +44,8 @@ document.getElementById('main-menu').addEventListener('click', (e) => {
     pathStack = [];
     currentBrowseDir = null;
     openBrowser(null);
+  } else if (btn.dataset.action === 'eject-disc') {
+    ejectDisc();
   } else if (btn.dataset.action === 'open-changelog') {
     openChangelogDialog();
   } else if (TESTS[btn.dataset.action]) {
@@ -538,3 +540,19 @@ document.addEventListener('app:seek', (e) => {
 // ---------- Старт ----------
 triggerCleanup();
 showScreen('home');
+
+// Автооткрытие файлового браузера при вставке оптического диска (без сброса активного плеера)
+document.addEventListener('webOSRelaunch', () => {
+  if (screens.player && screens.player.classList.contains('active') && Player.video && !Player.video.paused) return;
+  pathStack = [];
+  currentBrowseDir = null;
+  openBrowser(null);
+});
+try {
+  const lp = JSON.parse(window.PalmSystem ? window.PalmSystem.launchParams : '{}');
+  if (lp && lp.autoOpen) {
+    pathStack = [];
+    currentBrowseDir = null;
+    openBrowser(null);
+  }
+} catch (e) {}
