@@ -50,7 +50,11 @@ jobs:
         run: |
           for f in install.sh install-root.sh deploy-service.sh tv-service/restart-service.sh tv-service/tv_health_monitor.sh tv-service/init.d/*; do
             echo "Checking $f"
-            sh -n "$f"
+            if head -n 1 "$f" | grep -q bash; then
+              bash -n "$f"
+            else
+              sh -n "$f"
+            fi
           done
 
       - name: Check version and changelog consistency
