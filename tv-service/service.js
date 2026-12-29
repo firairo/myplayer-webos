@@ -41,8 +41,8 @@ const FORCE_REENCODE_HIGH_BIT_DEPTH = false;
 
 const ROOTS = ['/tmp/usb'];
 
-const DIRECT_EXT = new Set(['.mp4', '.m4v', '.mov', '.webm', '.mkv']);
-const NATIVE_VIDEO_CODECS = new Set(['h264', 'hevc']);
+const DIRECT_EXT = new Set(['.mp4', '.m4v', '.mov', '.webm', '.mkv', '.m2ts', '.ts', '.vob']);
+const NATIVE_VIDEO_CODECS = new Set(['h264', 'hevc', 'av1']);
 const NATIVE_AUDIO_CODECS = new Set(['aac', 'mp3', 'ac3', 'eac3']);
 
 const TEST_FILE = '/tmp/vlcwebos-test-h264.mp4';
@@ -92,7 +92,7 @@ function mimeFor(ext) {
   switch (ext) {
     case '.mp4': case '.m4v': return 'video/mp4';
     case '.webm': return 'video/webm';
-    case '.mov': return 'video/quicktime';
+    case '.mov': return 'video/quicktime'; case '.m2ts': case '.ts': return 'video/mp2t';
     case '.mkv': return 'video/x-matroska';
     case '.srt': return 'text/plain; charset=utf-8';
     case '.vtt': return 'text/vtt; charset=utf-8';
@@ -252,6 +252,12 @@ function buildPlan(filePath, info, startSec, audioIndex, subIndex) {
   let vArgs;
   let inputArgs = [];
   let isRemux = false;
+  let formatArgs = [
+    '-avoid_negative_ts', 'make_zero',
+    '-mpegts_flags', 'resend_headers+initial_discontinuity',
+    '-f', 'mpegts'
+  ];
+  let contentType = 'video/mp2t';
 
   if (!info) {
     kind = 'blind (ffprobe не сработал)';
@@ -262,12 +268,15 @@ function buildPlan(filePath, info, startSec, audioIndex, subIndex) {
     vArgs = ['-vn'];
     isRemux = true;
   } else if (info.vcodec === 'av1') {
-    kind = 'reencode AV1->h264 (libdav1d)';
-    inputArgs = ['-c:v', 'libdav1d'];
-    vArgs = [
-      '-threads', '2', '-c:v', 'libx264', '-preset', 'veryfast', '-crf', '23',
-      '-vf', "format=yuv420p,scale='min(" + TRANSCODE_MAX_WIDTH + ",iw)':-2"
+    kind = 'remux AV1 (видео копируется, fMP4)';
+    vArgs = ['-c:v', 'copy'];
+    isRemux = true;
+    formatArgs = [
+      '-avoid_negative_ts', 'make_zero',
+      '-movflags', 'frag_keyframe+empty_moov+default_base_moof',
+      '-f', 'mp4'
     ];
+    contentType = 'video/mp4';
   } else if (!needsReencode) {
     kind = 'remux (видео копируется)';
     // Для HEVC и H.264 в MPEG-TS обязателен фильтр mp4toannexb — он вставляет VPS/SPS/PPS
@@ -331,12 +340,10 @@ function buildPlan(filePath, info, startSec, audioIndex, subIndex) {
     '-sn',
     ...vArgs,
     ...aArgs,
-    '-avoid_negative_ts', 'make_zero',
-    '-mpegts_flags', 'resend_headers+initial_discontinuity',
-    '-f', 'mpegts',
+    ...formatArgs,
     'pipe:1'
   ];
-  return { kind, args };
+  return { kind, args, contentType };
 }
 
 // ---------- управление процессом ffmpeg ----------
@@ -391,7 +398,8 @@ function runFfmpeg(req, res, args, meta) {
   function sendHeaders() {
     if (headersSent) return;
     headersSent = true;
-    res.writeHead(200, { 'Content-Type': 'video/mp2t', 'Cache-Control': 'no-store' });
+    const cType = (meta && meta.contentType) || 'video/mp2t';
+    res.writeHead(200, { 'Content-Type': cType, 'Cache-Control': 'no-store' });
   }
 
   function pump() {
@@ -521,6 +529,12 @@ const server = http.createServer(async (req, res) => {
   try {
     const parsed = url.parse(req.url, true);
     const filePath = parsed.query.path;
+
+    if (parsed.pathname === '/eject') {
+      require('child_process').exec('/bin/umount -l /tmp/usb/cdrom/disc 2>/dev/null; /usr/bin/eject /dev/sr0');
+      sendJson(res, 200, { ok: true });
+      return;
+    }
 
     if (parsed.pathname === '/listDir') {
       if (!filePath) {
@@ -785,7 +799,7 @@ const server = http.createServer(async (req, res) => {
         res.end(JSON.stringify({ error: plan.kind, vcodec: info ? info.vcodec : null }));
         return;
       }
-      runFfmpeg(req, res, plan.args, { kind: plan.kind, path: filePath });
+      runFfmpeg(req, res, plan.args, { kind: plan.kind, path: filePath, contentType: plan.contentType });
       return;
     }
 

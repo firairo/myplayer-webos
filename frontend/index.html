@@ -14,6 +14,7 @@
     <div class="menu" id="main-menu">
       <button class="menu-item" data-focusable data-action="open-url">Открыть по ссылке (URL / HLS)</button>
       <button class="menu-item" data-focusable data-action="open-browser">Локальные файлы (USB)</button>
+      <button class="menu-item" data-focusable data-action="eject-disc">⏏ Извлечь диск</button>
 
       <div class="menu-title">Диагностика видео (тест-картинку рисует ffmpeg)</div>
       <button class="menu-item small" data-focusable data-action="test-h264-frag">Тест A: H.264, потоком (fMP4)</button>
@@ -30,15 +31,29 @@
     </div>
 
     <!-- Версия приложения в правом нижнем углу -->
-    <div class="version-tag">v1.3.1</div>
+    <div class="version-tag">v1.4.0</div>
 
     <!-- Диалог Changelog (История изменений) -->
     <div id="changelog-dialog" class="changelog-modal hidden">
       <div class="changelog-header">
         <div class="track-dialog-title" style="margin-bottom:0">📋 История изменений (Changelog)</div>
-        <div class="changelog-ver">MyPlayer v1.3.1</div>
+        <div class="changelog-ver">MyPlayer v1.4.0</div>
       </div>
       <div class="changelog-scroll" id="changelog-scroll">
+        <div class="changelog-card" data-focusable>
+          <div class="changelog-card-header">
+            <span class="changelog-card-title">v1.4.0</span>
+            <span class="changelog-card-date">30.12.2026</span>
+          </div>
+          <ul class="changelog-list">
+            <li><strong>Оптический привод (DVD / Blu-ray):</strong> автоопределение и монтирование дисков в <code>/tmp/usb/cdrom/disc</code>, снятие аппаратной блокировки лотка (<code>optical_daemon.py</code> + <code>init.d/20-optical-disc</code>).</li>
+            <li><strong>Автооткрытие диска:</strong> автоматический переход в файловый браузер при загрузке диска (<code>autoOpen</code> / <code>webOSRelaunch</code>) с защитой активного воспроизведения от случайного сворачивания.</li>
+            <li><strong>Извлечение диска:</strong> эндпоинт <code>/eject</code>, кнопка <code>⏏ Извлечь диск</code> в главном меню и горячие клавиши пульта (Синяя кнопка / Stop).</li>
+            <li><strong>Расширение форматов и AV1:</strong> прямое воспроизведение <code>.m2ts</code>, <code>.ts</code>, <code>.vob</code> (<code>video/mp2t</code>), а также remux AV1 с копированием видеопотока (<code>-c:v copy</code>) в <code>fMP4</code> без перекодирования на CPU.</li>
+            <li><strong>Мониторинг ТВ:</strong> добавлен скрипт <code>tv_health_monitor.sh</code> для контроля памяти, процессов и системных алертов.</li>
+          </ul>
+        </div>
+
         <div class="changelog-card" data-focusable>
           <div class="changelog-card-header">
             <span class="changelog-card-title">v1.3.1</span>

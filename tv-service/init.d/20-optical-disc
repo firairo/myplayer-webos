@@ -1,0 +1,3 @@
+#!/bin/sh
+pkill -f optical_daemon.py 2>/dev/null
+nohup python3 /var/lib/webosbrew/optical_daemon.py >/tmp/optical_daemon.log 2>&1 &
