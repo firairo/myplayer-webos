@@ -93,3 +93,62 @@ jobs:
             test -s "$f" || { echo "Missing or empty: $f"; exit 1; }
           done
           echo "Frontend structure OK"
+
+  notify-email:
+    name: Notify Email on main build
+    needs: validate
+    if: always() && github.event_name == 'push' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Send build status email
+        env:
+          SMTP_USERNAME: ${{ secrets.SMTP_USERNAME }}
+          SMTP_PASSWORD: ${{ secrets.SMTP_PASSWORD }}
+          MAIL_TO: firairo@gmail.com
+          BUILD_RESULT: ${{ needs.validate.result }}
+          COMMIT_MSG: ${{ github.event.head_commit.message }}
+          ACTOR: ${{ github.actor }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          python3 - <<'EOF'
+          import os, smtplib
+          from email.message import EmailMessage
+
+          user = os.environ.get("SMTP_USERNAME", "").strip()
+          password = os.environ.get("SMTP_PASSWORD", "").strip()
+          if not user or not password:
+              print("SMTP_USERNAME or SMTP_PASSWORD secret is not set. Skipping email.")
+              raise SystemExit(0)
+
+          result = os.environ.get("BUILD_RESULT", "unknown")
+          repo = os.environ.get("GITHUB_REPOSITORY", "")
+          commit_msg = os.environ.get("COMMIT_MSG", "").strip()
+          actor = os.environ.get("ACTOR", "")
+          run_url = os.environ.get("RUN_URL", "")
+
+          if result == "success":
+              subject = f"MyPlayer webOS — main собрался успешно"
+              status_line = "✅ Сборка ветки main прошла успешно."
+          else:
+              subject = f"MyPlayer webOS — ошибка сборки main ({result})"
+              status_line = f"❌ Сборка ветки main завершилась со статусом: {result}."
+
+          msg = EmailMessage()
+          msg["Subject"] = subject
+          msg["From"] = user
+          msg["To"] = os.environ["MAIL_TO"]
+          msg.set_content(
+              f"{status_line}\n\n"
+              f"Репозиторий: {repo}\n"
+              f"Ветка: main\n"
+              f"Автор: {actor}\n"
+              f"Коммит: {commit_msg}\n\n"
+              f"Лог сборки в GitHub Actions:\n{run_url}\n"
+          )
+
+          with smtplib.SMTP_SSL("smtp.gmail.com", 465) as smtp:
+              smtp.login(user, password)
+              smtp.send_message(msg)
+          print("Email sent successfully.")
+          EOF
