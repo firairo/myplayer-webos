@@ -10,6 +10,9 @@ on:
       - main
       - dev
 
+permissions:
+  contents: read
+
 jobs:
   validate:
     name: Lint, Syntax & Version Check
@@ -35,7 +38,7 @@ jobs:
       - name: Validate JSON files
         run: |
           python3 -c '
-          import glob, json
+          import json
           for p in ["frontend/appinfo.json", "services/com.example.vlcwebos.service/package.json", "services/com.example.vlcwebos.service/services.json"]:
               with open(p, encoding="utf-8") as f:
                   json.load(f)
@@ -94,19 +97,141 @@ jobs:
           done
           echo "Frontend structure OK"
 
+  release:
+    name: Create GitHub Release
+    needs: validate
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    permissions:
+      contents: write
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.meta.outputs.version }}
+      tag: ${{ steps.meta.outputs.tag }}
+      release_url: ${{ steps.gh_release.outputs.url }}
+      notes: ${{ steps.meta.outputs.notes }}
+      ipk_name: ${{ steps.meta.outputs.ipk_name }}
+      tar_name: ${{ steps.meta.outputs.tar_name }}
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Extract version, changelog and build packages
+        id: meta
+        run: |
+          python3 - <<'EOF'
+          import html as html_lib
+          import io, json, os, re, tarfile
+
+          appinfo = json.load(open("frontend/appinfo.json", encoding="utf-8"))
+          ver = appinfo["version"]
+          app_id = appinfo["id"]
+          tag = f"v{ver}"
+
+          # Extract top changelog card from frontend/index.html
+          page = open("frontend/index.html", encoding="utf-8").read()
+          m_card = re.search(
+              r'<div class="changelog-card"[^>]*>.*?<ul class="changelog-list">(.*?)</ul>',
+              page, re.S
+          )
+          items = []
+          if m_card:
+              for li in re.findall(r'<li>(.*?)</li>', m_card.group(1), re.S):
+                  txt = re.sub(r'<strong>(.*?)</strong>', r'**\1**', li)
+                  txt = re.sub(r'<code>(.*?)</code>', r'`\1`', txt)
+                  txt = re.sub(r'<[^>]+>', '', txt)
+                  txt = html_lib.unescape(re.sub(r'\s+', ' ', txt).strip())
+                  if txt:
+                      items.append(f"- {txt}")
+
+          notes = "\n".join(items) if items else f"Релиз MyPlayer {tag}."
+          os.makedirs("dist", exist_ok=True)
+
+          # Build tar.gz bundle (frontend + tv-service)
+          tar_name = f"myplayer-webos-{tag}.tar.gz"
+          with tarfile.open(f"dist/{tar_name}", "w:gz") as tf:
+              tf.add("frontend", arcname="frontend")
+              tf.add("tv-service", arcname="tv-service")
+
+          # Build webOS .ipk (ar archive: debian-binary + control.tar.gz + data.tar.gz)
+          ipk_name = f"{app_id}_{ver}_all.ipk"
+
+          ctrl_buf = io.BytesIO()
+          with tarfile.open(fileobj=ctrl_buf, mode="w:gz") as tf:
+              ctrl_txt = (
+                  f"Package: {app_id}\n"
+                  f"Version: {ver}\n"
+                  f"Section: misc\n"
+                  f"Priority: optional\n"
+                  f"Architecture: all\n"
+                  f"Maintainer: Homebrew DIY\n"
+                  f"Description: MyPlayer for LG webOS TV\n"
+              ).encode("utf-8")
+              ti = tarfile.TarInfo("control")
+              ti.size = len(ctrl_txt)
+              ti.mode = 0o644
+              tf.addfile(ti, io.BytesIO(ctrl_txt))
+
+          data_buf = io.BytesIO()
+          with tarfile.open(fileobj=data_buf, mode="w:gz") as tf:
+              tf.add("frontend", arcname=f"usr/palm/applications/{app_id}")
+
+          def ar_member(name, data):
+              hdr = f"{name:<16}0           0     0     100644  {len(data):<10}`\n".encode("ascii")
+              pad = b"\n" if len(data) % 2 else b""
+              return hdr + data + pad
+
+          with open(f"dist/{ipk_name}", "wb") as f:
+              f.write(b"!<arch>\n")
+              f.write(ar_member("debian-binary", b"2.0\n"))
+              f.write(ar_member("control.tar.gz", ctrl_buf.getvalue()))
+              f.write(ar_member("data.tar.gz", data_buf.getvalue()))
+
+          with open("dist/release_notes.md", "w", encoding="utf-8") as f:
+              f.write(f"## Что нового в {tag}\n\n{notes}\n")
+
+          with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as out:
+              out.write(f"version={ver}\n")
+              out.write(f"tag={tag}\n")
+              out.write(f"ipk_name={ipk_name}\n")
+              out.write(f"tar_name={tar_name}\n")
+              out.write("notes<<EOF_NOTES\n")
+              out.write(notes + "\n")
+              out.write("EOF_NOTES\n")
+          EOF
+
+      - name: Publish GitHub Release
+        id: gh_release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ steps.meta.outputs.tag }}
+          name: MyPlayer ${{ steps.meta.outputs.tag }}
+          body_path: dist/release_notes.md
+          generate_release_notes: true
+          files: |
+            dist/${{ steps.meta.outputs.ipk_name }}
+            dist/${{ steps.meta.outputs.tar_name }}
+
   notify-email:
     name: Notify Email on main build
-    needs: validate
+    needs: [validate, release]
     if: always() && github.event_name == 'push' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
 
     steps:
-      - name: Send build status email
+      - name: Send build & release email
         env:
           SMTP_USERNAME: ${{ secrets.SMTP_USERNAME }}
           SMTP_PASSWORD: ${{ secrets.SMTP_PASSWORD }}
           MAIL_TO: firairo@gmail.com
-          BUILD_RESULT: ${{ needs.validate.result }}
+          VALIDATE_RESULT: ${{ needs.validate.result }}
+          RELEASE_RESULT: ${{ needs.release.result }}
+          VERSION: ${{ needs.release.outputs.version }}
+          TAG: ${{ needs.release.outputs.tag }}
+          RELEASE_URL: ${{ needs.release.outputs.release_url }}
+          NOTES: ${{ needs.release.outputs.notes }}
+          IPK_NAME: ${{ needs.release.outputs.ipk_name }}
+          TAR_NAME: ${{ needs.release.outputs.tar_name }}
           COMMIT_MSG: ${{ github.event.head_commit.message }}
           ACTOR: ${{ github.actor }}
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
@@ -121,18 +246,36 @@ jobs:
               print("SMTP_USERNAME or SMTP_PASSWORD secret is not set. Skipping email.")
               raise SystemExit(0)
 
-          result = os.environ.get("BUILD_RESULT", "unknown")
+          val_res = os.environ.get("VALIDATE_RESULT", "unknown")
+          rel_res = os.environ.get("RELEASE_RESULT", "unknown")
+          ver = os.environ.get("VERSION", "").strip()
+          tag = os.environ.get("TAG", "").strip()
           repo = os.environ.get("GITHUB_REPOSITORY", "")
+          release_url = os.environ.get("RELEASE_URL", "").strip() or (f"https://github.com/{repo}/releases/tag/{tag}" if tag else f"https://github.com/{repo}/releases")
+          notes = os.environ.get("NOTES", "").strip()
+          ipk_name = os.environ.get("IPK_NAME", "").strip()
+          tar_name = os.environ.get("TAR_NAME", "").strip()
           commit_msg = os.environ.get("COMMIT_MSG", "").strip()
           actor = os.environ.get("ACTOR", "")
           run_url = os.environ.get("RUN_URL", "")
 
-          if result == "success":
-              subject = f"MyPlayer webOS — main собрался успешно"
-              status_line = "✅ Сборка ветки main прошла успешно."
+          ver_label = f" {tag}" if tag else ""
+          if val_res == "success" and rel_res == "success":
+              subject = f"MyPlayer webOS{ver_label} — релиз собран успешно"
+              status_line = f"✅ Сборка и релиз MyPlayer{ver_label} в ветке main прошли успешно."
           else:
-              subject = f"MyPlayer webOS — ошибка сборки main ({result})"
-              status_line = f"❌ Сборка ветки main завершилась со статусом: {result}."
+              subject = f"MyPlayer webOS{ver_label} — ошибка сборки/релиза main"
+              status_line = f"❌ Ошибка в ветке main (validate: {val_res}, release: {rel_res})."
+
+          files_block = ""
+          if tag and ipk_name and tar_name and rel_res == "success":
+              files_block = (
+                  f"\nФайлы релиза:\n"
+                  f"- IPK для ТВ: https://github.com/{repo}/releases/download/{tag}/{ipk_name}\n"
+                  f"- Архив (frontend + tv-service): https://github.com/{repo}/releases/download/{tag}/{tar_name}\n"
+              )
+
+          notes_block = f"\nЧто нового в {tag}:\n{notes}\n" if notes else ""
 
           msg = EmailMessage()
           msg["Subject"] = subject
@@ -144,6 +287,9 @@ jobs:
               f"Ветка: main\n"
               f"Автор: {actor}\n"
               f"Коммит: {commit_msg}\n\n"
+              f"Страница релиза:\n{release_url}\n"
+              f"{files_block}"
+              f"{notes_block}\n"
               f"Лог сборки в GitHub Actions:\n{run_url}\n"
           )
 
