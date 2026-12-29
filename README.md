@@ -109,5 +109,5 @@ Node-процессом через SSH оказался практичнее и 
 
 - `main` — стабильная ветка релизов.
 - `dev` — основная интеграционная ветка разработки.
-- `feat/*` / `fix/*` — ветки под задачи; вливаются через Pull Request в `dev`, после проверки `dev` вливается в `main`.
+- `feature/*` / `fix/*` — ветки под задачи; вливаются через Pull Request в `dev`, после проверки `dev` вливается в `main`.
 - **CI (`.github/workflows/ci.yml`):** при каждом `push` и `pull_request` в `dev` и `main` автоматически проверяет синтаксис JS (`node --check`), JSON, Python (`py_compile`), shell-скриптов (`sh -n`), структуру `frontend/` и согласованность версии в `appinfo.json`, `luna.js` и `index.html`.
