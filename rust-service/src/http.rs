@@ -230,7 +230,7 @@ async fn handle_cleanup() -> Response {
 
 async fn handle_position(State(state): State<Arc<AppState>>) -> Response {
     let (running, current_sec, bytes_sent) = {
-        let dbg = state.ffmpeg_debug.lock().unwrap();
+        let dbg = state.ffmpeg_debug.lock().unwrap_or_else(|e| e.into_inner());
         match dbg.as_ref() {
             Some(f) => (f.running, f.current_sec, f.bytes_sent),
             None => (false, 0.0, 0),
@@ -249,7 +249,7 @@ async fn handle_position(State(state): State<Arc<AppState>>) -> Response {
 
 async fn handle_debug(State(state): State<Arc<AppState>>) -> Response {
     let ff_val = {
-        let dbg = state.ffmpeg_debug.lock().unwrap();
+        let dbg = state.ffmpeg_debug.lock().unwrap_or_else(|e| e.into_inner());
         let elapsed = state
             .ffmpeg_started_instant
             .lock()
@@ -264,7 +264,7 @@ async fn handle_debug(State(state): State<Arc<AppState>>) -> Response {
             v
         })
     };
-    let direct_val = state.direct_debug.lock().unwrap().clone();
+    let direct_val = state.direct_debug.lock().unwrap_or_else(|e| e.into_inner()).clone();
 
     json_resp(
         StatusCode::OK,
@@ -785,7 +785,7 @@ pub async fn serve_file_range(
         .map(|s| s.to_string());
 
     {
-        let mut d = state.direct_debug.lock().unwrap();
+        let mut d = state.direct_debug.lock().unwrap_or_else(|e| e.into_inner());
         *d = Some(DirectDebugState {
             path: file_path.to_string(),
             content_type: content_type.to_string(),
@@ -891,9 +891,9 @@ fn run_ffmpeg_stream(
     };
 
     let pid = child.id();
-    *state.active_pid.lock().unwrap() = pid;
-    *state.ffmpeg_started_instant.lock().unwrap() = Some(Instant::now());
-    *state.ffmpeg_debug.lock().unwrap() = Some(FfmpegDebugState {
+    *state.active_pid.lock().unwrap_or_else(|e| e.into_inner()) = pid;
+    *state.ffmpeg_started_instant.lock().unwrap_or_else(|e| e.into_inner()) = Some(Instant::now());
+    *state.ffmpeg_debug.lock().unwrap_or_else(|e| e.into_inner()) = Some(FfmpegDebugState {
         kind,
         path,
         cmd: format!("ffmpeg {}", args.join(" ")),
@@ -923,13 +923,9 @@ fn run_ffmpeg_stream(
                 Ok(0) | Err(_) => break,
                 Ok(n) => {
                     let txt = String::from_utf8_lossy(&buf[..n]);
-                    let mut dbg = st_err.ffmpeg_debug.lock().unwrap();
+                    let mut dbg = st_err.ffmpeg_debug.lock().unwrap_or_else(|e| e.into_inner());
                     if let Some(ref mut f) = *dbg {
-                        f.stderr_tail.push_str(&txt);
-                        if f.stderr_tail.len() > 1500 {
-                            let start = f.stderr_tail.len() - 1500;
-                            f.stderr_tail = f.stderr_tail[start..].to_string();
-                        }
+                        append_stderr_tail(&mut f.stderr_tail, &txt);
                         if let Some(sec) = parse_ffmpeg_time(&txt) {
                             f.current_sec = sec;
                         }
@@ -1023,5 +1019,33 @@ impl<S> Drop for TrackedFfmpegStream<S> {
         if let Ok(mut p) = self.state.active_pid.lock() {
             *p = None;
         }
+    }
+}
+
+
+fn append_stderr_tail(tail: &mut String, chunk: &str) {
+    tail.push_str(chunk);
+    if tail.len() > 1500 {
+        let mut start = tail.len() - 1500;
+        while !tail.is_char_boundary(start) {
+            start += 1;
+        }
+        *tail = tail[start..].to_string();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::append_stderr_tail;
+
+    #[test]
+    fn test_append_stderr_tail_utf8_cyrillic_boundary() {
+        let mut tail = String::new();
+        // Odd byte prefix + 1000 Cyrillic 2-byte chars to hit non-boundary offsets
+        append_stderr_tail(&mut tail, "x");
+        let cyr = "Дублированный ".repeat(120);
+        append_stderr_tail(&mut tail, &cyr);
+        assert!(tail.len() <= 1500);
+        assert!(tail.is_char_boundary(0));
     }
 }
