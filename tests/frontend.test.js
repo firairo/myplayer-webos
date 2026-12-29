@@ -108,14 +108,13 @@ function createDomEnv(options = {}) {
     }
   }
 
+  const palmSystem = options.palmSystem || { launchParams: '{}' };
   const ctx = vm.createContext({
     document: doc,
-    window: {
-      PalmSystem: options.palmSystem || { launchParams: '{}' },
-      innerWidth: 1920,
-      innerHeight: 1080,
-      devicePixelRatio: 1,
-    },
+    PalmSystem: palmSystem,
+    innerWidth: 1920,
+    innerHeight: 1080,
+    devicePixelRatio: 1,
     screen: { width: 1920, height: 1080 },
     navigator: { userAgent: 'webOS-test' },
     CustomEvent,
@@ -170,15 +169,16 @@ test('subtitles.js converts SRT to WebVTT properly', () => {
 
 test('player.js formats time and handles saved positions', () => {
   const { ctx, store } = createDomEnv();
-  assert.equal(ctx.Player.fmt(65), '01:05');
-  assert.equal(ctx.Player.fmt(3661), '1:01:01');
+  const Player = vm.runInContext('Player', ctx);
+  assert.equal(Player.fmt(65), '01:05');
+  assert.equal(Player.fmt(3661), '1:01:01');
 
   store.set('pos_' + encodeURIComponent('/tmp/usb/movie.mp4'), JSON.stringify({ time: 120, dur: 1000 }));
-  const saved = ctx.Player.getSavedPosition('/tmp/usb/movie.mp4');
+  const saved = Player.getSavedPosition('/tmp/usb/movie.mp4');
   assert.equal(saved.time, 120);
 
   store.set('pos_' + encodeURIComponent('/tmp/usb/short.mp4'), JSON.stringify({ time: 10, dur: 1000 }));
-  assert.equal(ctx.Player.getSavedPosition('/tmp/usb/short.mp4'), null);
+  assert.equal(Player.getSavedPosition('/tmp/usb/short.mp4'), null);
 });
 
 test('remote.js dispatches ejectDisc on 406 (Blue) and 413 (Stop), and app:back on 461', () => {
