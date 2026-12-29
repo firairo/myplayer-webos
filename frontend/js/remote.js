@@ -112,7 +112,12 @@ const Remote = (() => {
         document.dispatchEvent(new CustomEvent('app:debug-toggle'));
         e.preventDefault();
         break;
-      case 406:                     // синяя — следующая страница отладки
+      case 413: // Stop — извлечь диск
+        ejectDisc();
+        e.preventDefault();
+        break;
+      case 406: // синяя — извлечь диск + следующая страница отладки
+        ejectDisc();
         document.dispatchEvent(new CustomEvent('app:debug-page'));
         e.preventDefault();
         break;

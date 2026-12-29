@@ -3,8 +3,8 @@
  * крутится на самом TV как обычный процесс на 127.0.0.1:7788.
  */
 const SERVICE_BASE = 'http://127.0.0.1:7788';
-const APP_VERSION = 'v1.3.1';
-const APP_BUILD = 'build 12 · 2026-11-04';
+const APP_VERSION = 'v1.4.0';
+const APP_BUILD = 'build 13 · 2026-12-30';
 
 function listDir(path, onSuccess, onFailure) {
   const q = path ? '?path=' + encodeURIComponent(path) : '';
@@ -47,3 +47,4 @@ function getSubtitleUrl(filePath, streamIndex) {
 function getKillUrl() { return SERVICE_BASE + '/kill'; }
 function getPositionUrl() { return SERVICE_BASE + '/position'; }
 function triggerCleanup() { return fetch(SERVICE_BASE + '/cleanup').catch(() => {}); }
+function ejectDisc() { return fetch(SERVICE_BASE + '/eject').catch(() => {}); }
