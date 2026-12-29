@@ -7,7 +7,8 @@ const os = require('node:os');
 const path = require('node:path');
 const http = require('node:http');
 
-const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'myplayer-http-'));
+const externalUrl = process.env.MYPLAYER_EXTERNAL_URL || '';
+const tmpRoot = process.env.MYPLAYER_TEST_TMP || fs.mkdtempSync(path.join(os.tmpdir(), 'myplayer-http-'));
 const usbMount = path.join(tmpRoot, 'sda', 'sda1');
 fs.mkdirSync(usbMount, { recursive: true });
 const mp4File = path.join(usbMount, 'sample.mp4');
@@ -61,19 +62,25 @@ process.env.MYPLAYER_ROOTS = tmpRoot;
 process.env.FFPROBE_PATH = mockFfprobe;
 process.env.FFMPEG_PATH = mockFfmpeg;
 
-const svc = require('../tv-service/service.js');
+const svc = externalUrl ? null : require('../tv-service/service.js');
 
 let server;
 let baseUrl;
 
 test.before(async () => {
+  if (externalUrl) {
+    baseUrl = externalUrl;
+    return;
+  }
   server = http.createServer(svc.handleRequest);
   await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
   baseUrl = `http://127.0.0.1:${server.address().port}`;
 });
 
 test.after(async () => {
-  await new Promise((resolve) => server.close(resolve));
+  if (server) {
+    await new Promise((resolve) => server.close(resolve));
+  }
 });
 
 test('OPTIONS returns 204 with CORS headers', async () => {

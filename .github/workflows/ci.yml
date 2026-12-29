@@ -102,9 +102,99 @@ jobs:
           node --test tests/*.test.js
           python3 -m unittest discover -s tests -v
 
+  rust-backend:
+    name: Rust Backend Test & ARMv7 Cross-Compile
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js (for HTTP contract tests)
+        uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+
+      - name: Setup Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: armv7-unknown-linux-musleabihf
+
+      - name: Cache Rust build
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: rust-service
+
+      - name: Run Rust unit tests
+        run: cargo test --manifest-path rust-service/Cargo.toml
+
+      - name: Build native Rust binary & run HTTP contract tests
+        run: |
+          cargo build --manifest-path rust-service/Cargo.toml
+          TEST_TMP=$(mktemp -d)
+          cat <<'EOF' > "$TEST_TMP/ffprobe"
+          #!/usr/bin/env node
+          const target = process.argv[process.argv.length - 1];
+          if (target.endsWith('av1.mkv')) {
+            console.log(JSON.stringify({
+              format: { duration: '12.5', format_name: 'matroska,webm', size: '1000', bit_rate: '2000' },
+              streams: [
+                { index: 0, codec_type: 'video', codec_name: 'av1', width: 3840, height: 1636, pix_fmt: 'yuv420p10le', r_frame_rate: '24/1', disposition: { default: 1 } },
+                { index: 1, codec_type: 'audio', codec_name: 'dts', channels: 6, channel_layout: '5.1(side)', tags: { language: 'rus' }, disposition: { default: 1 } },
+                { index: 2, codec_type: 'subtitle', codec_name: 'subrip', tags: { language: 'rus' } }
+              ]
+            }));
+          } else {
+            console.log(JSON.stringify({
+              format: { duration: '10.0', format_name: 'mp4', size: '16', bit_rate: '100' },
+              streams: [
+                { index: 0, codec_type: 'video', codec_name: 'h264', width: 1920, height: 1080, pix_fmt: 'yuv420p', r_frame_rate: '24/1', disposition: { default: 1 } },
+                { index: 1, codec_type: 'audio', codec_name: 'aac', channels: 2, channel_layout: 'stereo', tags: { language: 'eng' }, disposition: { default: 1 } }
+              ]
+            }));
+          }
+          EOF
+          cat <<'EOF' > "$TEST_TMP/ffmpeg"
+          #!/usr/bin/env node
+          const fs = require('fs');
+          const args = process.argv.slice(2);
+          if (args.includes('-version')) { console.log('ffmpeg version 7.0.2-mock'); process.exit(0); }
+          if (args.includes('webvtt')) { fs.writeFileSync(args[args.length - 1], 'WEBVTT\n\n00:00:01.000 --> 00:00:03.000\nHello\n'); process.exit(0); }
+          process.stderr.write('frame=10 time=00:00:02.50 bitrate=1000kbits/s\n');
+          process.stdout.write(Buffer.from('STREAMDATA'));
+          process.exit(0);
+          EOF
+          chmod +x "$TEST_TMP/ffprobe" "$TEST_TMP/ffmpeg"
+
+          PORT=17788 MYPLAYER_ROOTS="$TEST_TMP" FFPROBE_PATH="$TEST_TMP/ffprobe" FFMPEG_PATH="$TEST_TMP/ffmpeg" \
+            OPTICAL_DAEMON=0 MEM_MONITOR=0 CLEANUP_ON_START=0 \
+            ./rust-service/target/debug/myplayer-service &
+          SRV_PID=$!
+          trap "kill $SRV_PID 2>/dev/null || true" EXIT
+
+          for i in $(seq 1 30); do
+            curl -sf http://127.0.0.1:17788/position >/dev/null && break
+            sleep 0.2
+          done
+
+          MYPLAYER_EXTERNAL_URL="http://127.0.0.1:17788" MYPLAYER_TEST_TMP="$TEST_TMP" node --test tests/service.http.test.js
+
+      - name: Cross-compile static ARMv7 binary for LG TV
+        env:
+          RUSTFLAGS: "-C linker=rust-lld"
+        run: |
+          cargo build --release --target armv7-unknown-linux-musleabihf --manifest-path rust-service/Cargo.toml
+          ls -lh rust-service/target/armv7-unknown-linux-musleabihf/release/myplayer-service
+
+      - name: Upload ARMv7 Rust binary artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: myplayer-service-armv7-musl
+          path: rust-service/target/armv7-unknown-linux-musleabihf/release/myplayer-service
+
   release:
     name: Create GitHub Release
-    needs: validate
+    needs: [validate, rust-backend]
     if: github.event_name == 'push' && github.ref == 'refs/heads/main'
     permissions:
       contents: write
@@ -120,6 +210,12 @@ jobs:
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
+
+      - name: Download ARMv7 Rust binary
+        uses: actions/download-artifact@v4
+        with:
+          name: myplayer-service-armv7-musl
+          path: dist
 
       - name: Extract version, changelog and build packages
         id: meta
@@ -216,10 +312,11 @@ jobs:
           files: |
             dist/${{ steps.meta.outputs.ipk_name }}
             dist/${{ steps.meta.outputs.tar_name }}
+            dist/myplayer-service
 
   notify-email:
     name: Notify Email on main build
-    needs: [validate, release]
+    needs: [validate, rust-backend, release]
     if: always() && github.event_name == 'push' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
 
